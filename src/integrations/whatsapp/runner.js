@@ -69,16 +69,38 @@ function scheduleWhatsAppReconnect({ label, onClose, connect, state }) {
   }
   if (state) state.active = true;
 
+  // Antes: se o socket novo fechasse antes de abrir, o "close" dele caía em "reconexão já em
+  // andamento" e ninguém tentava de novo — a Teto ficava viva mas surda pra sempre (30/11).
+  // Agora cada tentativa tem prazo pra abrir; se não abrir, tenta de novo, e depois de muitas
+  // falhas sai com erro pro supervisor religar o processo do zero.
+  const OPEN_WAIT_MS = Number(process.env.WHATSAPP_RECONNECT_OPEN_WAIT_MS) || 60_000;
+  const MAX_ATTEMPTS = Number(process.env.WHATSAPP_RECONNECT_MAX_ATTEMPTS) || 12;
   let attempts = 0;
   const tryConnect = () => {
+    if (state && !state.active) return;
     attempts += 1;
+    if (attempts > MAX_ATTEMPTS) {
+      console.error(`[whatsapp] ${label}: ${MAX_ATTEMPTS} tentativas sem conectar — saindo pro supervisor religar`);
+      process.exit(1);
+    }
     const delayMs = Math.min(30_000, 2000 + attempts * 2000);
     console.warn(`[whatsapp] ${label}: reconectando em ${Math.round(delayMs / 1000)}s (tentativa ${attempts})`);
     setTimeout(() => {
-      connect().catch((error) => {
-        console.error(`[whatsapp] ${label} reconnect error:`, error.message);
-        tryConnect();
-      });
+      connect()
+        .then(() => {
+          setTimeout(() => {
+            if (state && !state.active) return;
+            console.warn(`[whatsapp] ${label}: socket novo não abriu em ${Math.round(OPEN_WAIT_MS / 1000)}s, tentando de novo`);
+            try {
+              onClose();
+            } catch {}
+            tryConnect();
+          }, OPEN_WAIT_MS);
+        })
+        .catch((error) => {
+          console.error(`[whatsapp] ${label} reconnect error:`, error.message);
+          tryConnect();
+        });
     }, delayMs);
   };
 

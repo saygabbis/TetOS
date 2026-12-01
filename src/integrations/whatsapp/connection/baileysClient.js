@@ -4,6 +4,7 @@ import { whatsAppStateStore } from "../../../infra/api/whatsapp/WhatsAppStateSto
 import qrcode from "qrcode-terminal";
 import makeWASocket, {
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   useMultiFileAuthState
 } from "baileys";
 import { installSoundStickerProto, wrapSocketForSoundStickers } from "../media/soundSticker.js";
@@ -26,6 +27,20 @@ function rememberSent(messages = []) {
     sentMessages.set(id, m.message);
     if (sentMessages.size > SENT_CACHE_MAX) sentMessages.delete(sentMessages.keys().next().value);
   }
+}
+
+/**
+ * Versão do WhatsApp Web que o socket anuncia. A lista do repo da Baileys fica velha e o WhatsApp
+ * passa a recusar com 405 "Connection Failure" (foi o que derrubou a Teto em 30/11): pega a versão
+ * atual direto do web.whatsapp.com e só cai pra da Baileys se não conseguir.
+ */
+async function resolveWaVersion() {
+  try {
+    const { version } = await fetchLatestWaWebVersion();
+    if (Array.isArray(version) && version.length === 3) return version;
+  } catch {}
+  const { version } = await fetchLatestBaileysVersion();
+  return version;
 }
 
 function ensureSessionDir(sessionPath) {
@@ -61,7 +76,7 @@ export async function createBaileysClient({
       console.error("[whatsapp] falha ao salvar credenciais:", error?.message ?? error);
     }
   };
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await resolveWaVersion();
 
   // Antes era 100% mudo: erros reais (ex.: upload de mídia) sumiam. Agora repassa warn/error
   // com filtro de ruído conhecido e no máximo 1 linha igual por minuto.
