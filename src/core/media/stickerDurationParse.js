@@ -51,11 +51,11 @@ export function resolveStickerDurationArg(raw) {
 
 const COMPRESSION_ALIASES = {
   low: "low", baixa: "low", baixo: "low", leve: "low", pouca: "low", hq: "low",
-  medium: "medium", media: "medium", "média": "medium", medio: "medium", "médio": "medium", normal: "medium", auto: "medium",
+  medium: "medium", media: "medium", "média": "medium", medio: "medium", "médio": "medium",
   high: "high", alta: "high", alto: "high", forte: "high", muita: "high", max: "high"
 };
 
-/** Nível de compressão: low = menos compressão (mais fps/visual), high = bem leve. */
+/** Compressão EXTRA pedida no comando: low = levinha (mais fps/visual), medium = mais forte, high = forte. Sem nível = normal. */
 export function parseCompressionLevel(raw) {
   const k = String(raw ?? "").toLowerCase().replace(/^(comp|compressao|compressão|c)[:=]/, "").trim();
   return COMPRESSION_ALIASES[k] ?? null;

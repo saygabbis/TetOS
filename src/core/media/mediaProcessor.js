@@ -39,11 +39,14 @@ ffmpeg.setFfmpegPath(ffmpegInstaller.path);
 const WHATSAPP_ANIMATED_STICKER_DEFAULT_MS = 5000;
 const WHATSAPP_ANIMATED_STICKER_MAX_BYTES = 500 * 1024;
 
+/**
+ * Teto de tamanho da figurinha animada. Sem nível = normal (só a compressão que precisa pra caber
+ * no zap, que não anima acima de ~1MB). Os níveis são compressão EXTRA pedida no comando:
+ * low = levinha, medium = mais fortinha, high = forte.
+ */
+const COMPRESSION_BUDGET_KB = { normal: 900, low: 650, medium: 420, high: 250 };
 function animatedStickerBudget(maxStickerBytes, compression = null) {
-  // low = menos compressão: deixa chegar perto de 1MB (acima disso o zap não anima).
-  if (compression === "low") return Math.max(maxStickerBytes, 900 * 1024);
-  if (compression === "high") return Math.min(maxStickerBytes, 300 * 1024);
-  return Math.min(maxStickerBytes, WHATSAPP_ANIMATED_STICKER_MAX_BYTES);
+  return (COMPRESSION_BUDGET_KB[compression] ?? COMPRESSION_BUDGET_KB.normal) * 1024;
 }
 
 function resolveAnimatedDurationMs(maxDurationMs) {
@@ -401,41 +404,34 @@ async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDu
   const durationMs = resolveAnimatedDurationMs(maxDurationMs);
   const durationSec = durationMs / 1000;
 
-  // Figurinha longa (com som chega a 30s) não cabe no limite com 16fps/512px: passou de 1MB e o
-  // zap não animava. Começa mais leve quanto mais longa e desce até caber.
-  const allPresets = [
+  // Escada fina (medida com vídeo real de 27s: 2MB no topo → 270KB no fim). Todo nível desce a
+  // MESMA escada e para no primeiro degrau que cabe no seu teto — normal fica no melhor possível,
+  // low/medium/high param mais embaixo (compressão extra). A duração nunca muda.
+  const ffmpegPresets = [
     { edge: 512, fps: 16, quality: 70 },
-    { edge: 512, fps: 12, quality: 52 },
-    { edge: 432, fps: 10, quality: 38 },
-    { edge: 384, fps: 8, quality: 32 },
-    { edge: 320, fps: 7, quality: 28 },
-    { edge: 288, fps: 6, quality: 22 },
-    { edge: 256, fps: 5, quality: 16 },
-    { edge: 224, fps: 4, quality: 10 }
-  ];
-  // low: segura o fps e baixa primeiro qualidade/tamanho (movimento liso, visual um pouco mais mole).
-  const lowPresets = [
-    { edge: 512, fps: 16, quality: 72 },
     { edge: 512, fps: 15, quality: 55 },
-    { edge: 448, fps: 15, quality: 45 },
-    { edge: 384, fps: 14, quality: 40 },
-    { edge: 352, fps: 12, quality: 34 },
-    { edge: 320, fps: 10, quality: 28 },
-    { edge: 288, fps: 8, quality: 22 },
-    { edge: 256, fps: 6, quality: 14 }
+    { edge: 512, fps: 12, quality: 50 },
+    { edge: 512, fps: 10, quality: 45 },
+    { edge: 448, fps: 10, quality: 40 },
+    { edge: 448, fps: 8, quality: 40 },
+    { edge: 384, fps: 8, quality: 35 },
+    { edge: 384, fps: 8, quality: 25 },
+    { edge: 352, fps: 7, quality: 25 },
+    { edge: 320, fps: 6, quality: 25 },
+    { edge: 320, fps: 6, quality: 18 },
+    { edge: 288, fps: 5, quality: 18 },
+    { edge: 256, fps: 5, quality: 12 },
+    { edge: 256, fps: 4, quality: 10 },
+    { edge: 224, fps: 4, quality: 6 }
   ];
-  const autoSkip = durationSec > 20 ? 3 : durationSec > 12 ? 2 : durationSec > 7 ? 1 : 0;
-  const ffmpegPresets =
-    compression === "low"
-      ? lowPresets
-      : compression === "high"
-        ? allPresets.slice(Math.min(allPresets.length - 2, autoSkip + 2))
-        : allPresets.slice(autoSkip);
 
   let bestPath = null;
   let bestSize = Number.POSITIVE_INFINITY;
 
-  for (const preset of ffmpegPresets) {
+  // Compressão extra também vale pra figurinha curta (que já caberia): começa mais embaixo.
+  const startStep = { low: 1, medium: 3, high: 5 }[compression] ?? 0;
+  for (let pi = startStep; pi < ffmpegPresets.length; pi += 1) {
+    const preset = ffmpegPresets[pi];
     if (isJobCancelled()) throw new Error("cancelado");
     try {
       await runVideoStickerEncode(inputPath, output, {
@@ -455,6 +451,12 @@ async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDu
     if (size < bestSize) {
       bestSize = size;
       bestPath = output;
+    }
+    // Muito acima do teto: pula degraus (cada um corta ~15%) pra não demorar à toa.
+    const ratio = size / budgetBytes;
+    if (ratio > 1.3) {
+      const jump = Math.max(0, Math.floor(Math.log(ratio) / Math.log(1.2)) - 2);
+      pi = Math.min(pi + jump, ffmpegPresets.length - 2); // o último degrau sempre é tentado
     }
   }
 
@@ -1069,7 +1071,7 @@ export class MediaProcessor {
     if (!input?.path || !input?.type) throw new Error("invalid media input");
     if (!existsSync(input.path)) throw new Error("arquivo de midia nao encontrado");
     const animatedDurationMs = resolveAnimatedDurationMs(maxDurationMs);
-    const level = compression === "medium" ? null : compression;
+    const level = compression ?? null;
 
     const cached = level ? null : await reuseDerivedStickerIfFresh(
       input.path,
