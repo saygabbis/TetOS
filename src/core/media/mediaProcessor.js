@@ -28,6 +28,7 @@ import {
   extractStickerAudio,
   probeMedia,
   soundStickerToMp4,
+  animatedStickerToMp4,
   staticWebpToAnimated
 } from "./soundStickerMedia.js";
 
@@ -381,11 +382,20 @@ async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDu
   const durationMs = resolveAnimatedDurationMs(maxDurationMs);
   const durationSec = durationMs / 1000;
 
-  const ffmpegPresets = [
+  // Figurinha longa (com som chega a 30s) não cabe no limite com 16fps/512px: passou de 1MB e o
+  // zap não animava. Começa mais leve quanto mais longa e desce até caber.
+  const allPresets = [
     { edge: 512, fps: 16, quality: 70 },
     { edge: 512, fps: 12, quality: 52 },
-    { edge: 432, fps: 10, quality: 38 }
+    { edge: 432, fps: 10, quality: 38 },
+    { edge: 384, fps: 8, quality: 32 },
+    { edge: 320, fps: 7, quality: 28 },
+    { edge: 288, fps: 6, quality: 22 },
+    { edge: 256, fps: 5, quality: 16 },
+    { edge: 224, fps: 4, quality: 10 }
   ];
+  const skip = durationSec > 20 ? 3 : durationSec > 12 ? 2 : durationSec > 7 ? 1 : 0;
+  const ffmpegPresets = allPresets.slice(skip);
 
   let bestPath = null;
   let bestSize = Number.POSITIVE_INFINITY;
@@ -411,15 +421,11 @@ async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDu
     }
   }
 
+  // Nada coube: figurinha acima do limite o zap não anima. Melhor avisar do que mandar travada.
   if (bestPath && bestSize <= budgetBytes * 1.25) {
     return { kind: "image", path: bestPath };
   }
-
-  if (bestPath) {
-    return { kind: "image", path: bestPath };
-  }
-
-  throw new Error("falha ao gerar figurinha animada");
+  throw new Error(`figurinha ficou pesada demais (${Math.round(bestSize / 1024)}KB) — tenta um trecho mais curto`);
 }
 
 /**
@@ -1153,6 +1159,22 @@ export class MediaProcessor {
     if (animated) {
       if (forRemoveBg) {
         return animatedStickerToGifForRemoveBg(input.path, this.outputDir);
+      }
+      // MP4 direto (rápido, sem GIF). Só cai no caminho antigo se o direto falhar.
+      try {
+        ensureDir(this.outputDir);
+        const mp4 = await animatedStickerToMp4(input.path, this.outputDir);
+        if (mp4) {
+          return {
+            kind: "video",
+            path: mp4,
+            toimgPlaybackMime: "video/mp4",
+            toimgPlaybackSeconds: Math.ceil((await probeMedia(mp4)).seconds ?? 0) || undefined,
+            plainVideo: true
+          };
+        }
+      } catch {
+        /* caminho antigo abaixo */
       }
       return animatedStickerToVideo(input.path, this.outputDir);
     }

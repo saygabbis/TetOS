@@ -168,7 +168,7 @@ export const DEFAULTS = {
   /** Limite em MB para mídia “quente” (exceto `_archive`); acima disso remove LRU e arquiva thumbs de aprendizado. */
   mediaRetentionEnabled: String(process.env.TETOS_MEDIA_RETENTION_ENABLED ?? "true").toLowerCase() === "true",
   mediaHotMaxBytes: (() => {
-    const mb = Number(process.env.TETOS_MEDIA_HOT_MAX_MB ?? "100");
+    const mb = Number(process.env.TETOS_MEDIA_HOT_MAX_MB ?? "500");
     if (!Number.isFinite(mb) || mb < 10 || mb > 2048) return 100 * 1024 * 1024;
     return Math.floor(mb * 1024 * 1024);
   })(),

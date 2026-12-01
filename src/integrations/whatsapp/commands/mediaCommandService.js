@@ -767,7 +767,7 @@ export class MediaCommandService {
       return;
     }
 
-    if (parsedCommand.command === "toimg" && output.withSound) {
+    if (parsedCommand.command === "toimg" && (output.withSound || output.plainVideo)) {
       await this.safeSendMessage(remoteJid, { video: outBuffer, mimetype: "video/mp4" });
       return;
     }
@@ -825,7 +825,8 @@ export class MediaCommandService {
     media,
     remoteJid,
     userId = null,
-    targetSource = "agent"
+    targetSource = "agent",
+    onOutput = null
   } = {}) {
     const cmd = String(command ?? "").toLowerCase();
     const mid = String(messageId ?? "").trim();
@@ -841,7 +842,8 @@ export class MediaCommandService {
       media,
       remoteJid,
       userId,
-      targetSource
+      targetSource,
+      onOutput
     });
     if (mid) {
       this.agentMediaInFlight.set(dedupeKey, run);
@@ -857,7 +859,8 @@ export class MediaCommandService {
     media,
     remoteJid,
     userId = null,
-    targetSource = "agent"
+    targetSource = "agent",
+    onOutput = null
   } = {}) {
     if (!media?.path) {
       await this.safeSendMessage(remoteJid, {
@@ -910,6 +913,7 @@ export class MediaCommandService {
         if (!output?.path && !skipToimgPlayback) throw new Error("processing failed");
 
         await this.sendOutput(parsedCommand, output, remoteJid);
+        try { onOutput?.(output); } catch { /* encadeamento é opcional */ }
 
         const okEvent = {
           commandName: cmd,
@@ -936,7 +940,9 @@ export class MediaCommandService {
             ? resolved.media?.type === "sticker"
               ? "Nao consegui remover o fundo dessa figurinha. Estatica: removebg forte. Animada e instavel - tenta uma figurinha estatica."
               : "Nao consegui remover o fundo desta midia. Imagem/figurinha estatica: removebg forte. GIF/video animado costuma falhar no modelo local."
-            : `Falha ao processar ${cmd}: ${error.message}`;
+            : error?.code === "ENOENT" || /ENOENT|no such file/i.test(String(error?.message ?? ""))
+              ? "eita, o arquivo dessa mídia sumiu daqui no meio do caminho 😔 manda ela de novo que eu refaço?"
+              : `não rolou o .${cmd} 😔 (${String(error?.message ?? "erro").slice(0, 120)})`;
         await this.safeSendMessage(remoteJid, { text: failText });
         this.appendCommandEvent({
           commandName: cmd,

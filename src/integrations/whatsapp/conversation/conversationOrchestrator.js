@@ -1,3 +1,5 @@
+import { normalizeMessageContent } from "baileys";
+import { extractContextInfo } from "../inbound/messageContext.js";
 // Orquestrador de conversa do WhatsApp: fila/batch por sessão, geração, interrupção e envio das bolhas e ações.
 import { handleIncomingMessage } from "../../../app/createRuntime.js";
 import { withGenerationSlot } from "../../../infra/concurrency/generationSlot.js";
@@ -80,6 +82,8 @@ export function createConversationOrchestrator(
   const typing = new TypingTracker();
   /** Sessões cujo turno atual já começou a mandar bolhas (daí em diante, msg nova vira turno seguinte). */
   const sendingBySession = new Set();
+  /** Sessões em que a 1ª bolha já saiu de verdade. Até lá, msg nova da pessoa ainda interrompe (ela tava só "digitando"). */
+  const bubbleSentBySession = new Set();
   /** Turno descartado por msg nova antes de enviar — reentra junto com as msgs novas. */
   const supersededBySession = new Map();
   const interruptBySession = new Map();
@@ -110,10 +114,21 @@ export function createConversationOrchestrator(
   }
 
   /** Envio direto (mídia gerada etc.) pelo socket vivo; queda de conexão não derruba o turno. */
+  // O que ela mesma mandou (figurinha, mídia…) pra conseguir reenviar quando pedirem "manda de novo".
+  const sentById = new Map();
+  function rememberSent(sent) {
+    const id = sent?.key?.id;
+    if (!id || !sent?.message) return;
+    sentById.set(id, sent);
+    if (sentById.size > 300) sentById.delete(sentById.keys().next().value);
+  }
+
   async function sendRaw(jid, payload) {
     try {
       const live = await ensureLiveSocket();
-      return await live.sendMessage(jid, payload);
+      const sent = await live.sendMessage(jid, payload);
+      rememberSent(sent);
+      return sent;
     } catch (error) {
       if (isWaConnectionError(error)) {
         console.warn(`${logPrefix} envio abortado (conexao fechada) → ${jid}`);
@@ -341,7 +356,7 @@ export function createConversationOrchestrator(
           console.warn(
             `${logPrefix} send interrompido bolha ${index + 1}/${replies.length} (interrupt token mismatch)`
           );
-          return;
+          return bubbleSentBySession.has(sessionId) ? "interrupted" : "interrupted_before_send";
         }
         const remotePhone = extractPhone(remoteJid);
         const len = content.length;
@@ -406,7 +421,7 @@ export function createConversationOrchestrator(
           console.warn(
             `${logPrefix} send interrompido bolha ${index + 1}/${replies.length} após typing (interrupt token mismatch)`
           );
-          return;
+          return bubbleSentBySession.has(sessionId) ? "interrupted" : "interrupted_before_send";
         }
         const perBubbleQuotes = Array.isArray(options?.quoteMessageKeys) ? options.quoteMessageKeys : [];
         const rawQuote =
@@ -430,6 +445,7 @@ export function createConversationOrchestrator(
           continue;
         }
         console.log(`${logPrefix} outgoing ${remoteJid}: ${content}`);
+        bubbleSentBySession.add(sessionId);
         let rosterMembers = options?.groupRoster?.members ?? [];
         if (isGroup && !rosterMembers.length) {
           rosterMembers = buildGroupRoster(runtime, remoteJid).members ?? [];
@@ -542,6 +558,7 @@ export function createConversationOrchestrator(
         const token = Date.now();
         interruptBySession.set(sessionId, token);
         sendingBySession.delete(sessionId);
+        bubbleSentBySession.delete(sessionId);
         const historyMark = runtime.shortTerm?.mark?.(sessionId) ?? null;
         // No grupo, "o que ela já disse" é o que disse pra todo mundo (sessão do canal), não só pra essa pessoa.
         const channelSessionId = item.isGroup ? `wa-group-channel:${item.remoteJid}` : null;
@@ -803,10 +820,15 @@ export function createConversationOrchestrator(
         const styleCtx = {
           isGroup: Boolean(item.isGroup),
           maxParts: DEFAULTS.responseMaxParts,
-          dropIfAllRepeated: Boolean(item.isGroup),
+          dropIfAllRepeated: Boolean(item.isGroup) && !item.tetosCommand,
+          device: runtime.brainOrchestrator?.life?.device?.() ?? null,
           recentTurns: recentAssistantTurns(markAt >= 0 ? historyNow.slice(0, markAt + 1) : [])
         };
-        if (Array.isArray(replies) && !item.tetosCommand) {
+        // .tetos também picota em bolhinhas e segue o teclado (celular/PC) — só não mexe em resposta
+        // estruturada (lista, código, várias linhas), que é saída de tarefa.
+        const tetosStructured =
+          item.tetosCommand && Array.isArray(replies) && replies.some((r) => /\n|```/.test(String(r ?? "")));
+        if (Array.isArray(replies) && !tetosStructured) {
           const actions = replies.actions;
           if (Array.isArray(actions) && actions.length) {
             const regulated = regulateMessageActions(resolveOutgoingActions(actions), styleCtx);
@@ -828,6 +850,8 @@ export function createConversationOrchestrator(
           const softened = runtime.userPatterns
             ? !runtime.userPatterns.isLikelyActiveNow(item.userId)
             : false;
+          // Comandos de mídia da mesma resposta encadeiam (".comprimir" → ".scsticker" usa o comprimido).
+          const commandChain = {};
           const actionsToRun = resolveOutgoingActions(
             sanitizeOutgoingActions(replies.actions, buildSanitizeMeta(item))
           );
@@ -1101,6 +1125,52 @@ export function createConversationOrchestrator(
                     groupRoster: item.groupRoster ?? null
                   });
                 }
+              } else if (action.type === "resend") {
+                // "manda isso de novo": reenvia a mensagem/mídia marcada (ou o id que ela escolheu).
+                const rawId = String(action.id ?? "").trim() || item.quotedMessageId || "";
+                const id = chatMessageIndex?.resolveQuoteMessageId?.(item.remoteJid, rawId) ?? rawId;
+                let done = false;
+                const stored = id ? sentById.get(id) ?? getWaMessageById?.(id) : null;
+                if (stored?.message) {
+                  done = Boolean(await sendRaw(item.remoteJid, { forward: stored }).catch(() => null));
+                }
+                if (!done && id) {
+                  const found = await resolveMediaByMessageId({
+                    messageId: id,
+                    chatId: item.remoteJid,
+                    mediaHistoryStore,
+                    basePath: runtime.defaults.whatsappMediaPath,
+                    visualAnalyses: runtime.visualAnalyses,
+                    getWaMessageById,
+                    triggerMessageId: item.messageKey?.id ?? null,
+                    downloadContentFromMessage
+                  }).catch(() => null);
+                  const m = found?.media;
+                  if (m?.path) {
+                    const file = { url: m.path };
+                    const payload =
+                      m.type === "sticker" ? { sticker: file }
+                        : m.type === "image" ? { image: file }
+                          : m.type === "gif" ? { video: file, gifPlayback: true }
+                            : m.type === "video" ? { video: file }
+                              : m.type === "audio" ? { audio: file, mimetype: "audio/mpeg" }
+                                : { document: file, fileName: m.path.split(/[\/]/).pop() };
+                    done = Boolean(await sendRaw(item.remoteJid, payload).catch(() => null));
+                  }
+                }
+                if (!done && id) {
+                  const textMsg = chatMessageIndex?.get?.(item.remoteJid, id)?.text;
+                  if (textMsg) done = Boolean(await sendRaw(item.remoteJid, { text: textMsg }).catch(() => null));
+                }
+                console.log(`${logPrefix} reenviar ${id || "(sem id)"}: ${done ? "ok" : "não achei"}`);
+                if (!done) {
+                  await sendReplies(item.remoteJid, item.userId, item.sessionId, ["não achei mais essa aqui pra reenviar 😔 me manda de novo?"], token, {
+                    softened,
+                    timingPlan,
+                    allowReply,
+                    groupRoster: item.groupRoster ?? null
+                  });
+                }
               } else if (action.type === "run_command") {
                 // A IA pediu um comando do bot conversando (comando(".dado 2d6"), comando(".mp3 <link>")…).
                 const quoted = item.quotedMessage;
@@ -1118,6 +1188,26 @@ export function createConversationOrchestrator(
                     quotedText: typeof quoted === "string" ? quoted : quoted?.text ?? null
                   },
                   send: (payload) => sendRaw(item.remoteJid, payload),
+                  chain: commandChain,
+                  quoteParentOf: (messageId) => {
+                    const stored = getWaMessageById?.(messageId);
+                    const fromWa = stored?.message ? extractContextInfo(normalizeMessageContent(stored.message) ?? stored.message)?.stanzaId : null;
+                    return fromWa || chatMessageIndex?.get?.(item.remoteJid, messageId)?.quotedMessageId || null;
+                  },
+                  recentMedia: async () => {
+                    const last = mediaHistoryStore?.latestInChat?.(item.remoteJid);
+                    if (!last?.messageId) return null;
+                    const found = await resolveMediaByMessageId({
+                      messageId: last.messageId,
+                      chatId: item.remoteJid,
+                      mediaHistoryStore,
+                      basePath: runtime.defaults.whatsappMediaPath,
+                      visualAnalyses: runtime.visualAnalyses,
+                      getWaMessageById,
+                      downloadContentFromMessage
+                    });
+                    return found ? { ...found, source: "recent", messageId: last.messageId } : null;
+                  },
                   resolveMedia: (messageId) =>
                     resolveMediaByMessageId({
                       messageId: chatMessageIndex?.resolveQuoteMessageId?.(item.remoteJid, messageId) ?? messageId,
@@ -1421,7 +1511,7 @@ export function createConversationOrchestrator(
               : [];
           const bubbleProcessor = runtime.chatService?.getProcessor?.({ sessionId: item.sessionId });
           const bubbleDelays = bubbleProcessor?.lastBubblePlan?.delays ?? null;
-          await sendReplies(item.remoteJid, item.userId, item.sessionId, replies, token, {
+          const sendResult = await sendReplies(item.remoteJid, item.userId, item.sessionId, replies, token, {
             softened,
             timingPlan,
             bubbleDelays,
@@ -1436,6 +1526,18 @@ export function createConversationOrchestrator(
             sleepGroggy: Boolean(item.sleepGroggy || timingPlan?.typingProfile === "drowsy"),
             sleepTemporarilyAwake: Boolean(item.sleepTemporarilyAwake)
           });
+          if (sendResult === "interrupted_before_send") {
+            // A pessoa mandou msg nova enquanto ela ainda "digitava" e nada tinha saído: descarta esta
+            // resposta (ficaria no passado) e o próximo turno lê tudo junto, inclusive o que a pessoa disse.
+            runtime.shortTerm?.popSince?.(sessionId, historyMark);
+            supersededBySession.set(sessionId, item);
+            finalizeDecisionTrace(runtime, item.decisionTrace, {
+              activation: "allowed",
+              pipelineMode: item.passiveMode ?? RESPONSE_MODES.FULL,
+              output: RESPONSE_OUTPUTS.IGNORED
+            });
+            return;
+          }
           if (hasOutgoing) {
             outputKind = RESPONSE_OUTPUTS.TEXT;
           }
@@ -1476,6 +1578,7 @@ export function createConversationOrchestrator(
     } finally {
       runningBySession.delete(sessionId);
       sendingBySession.delete(sessionId);
+      bubbleSentBySession.delete(sessionId);
       flushDeferredSession(sessionId);
     }
   }
@@ -1705,7 +1808,8 @@ export function createConversationOrchestrator(
 
     if (runningBySession.has(key)) {
       // Ainda gerando (nenhuma bolha saiu)? Interrompe: o próximo turno lê esta msg junto com as anteriores.
-      if (!sendingBySession.has(key) && shouldBumpInterruptOnEnqueue(incoming)) bumpInterrupt(key);
+      // Ainda não saiu nenhuma bolha (mesmo já "digitando")? Interrompe também.
+      if ((!sendingBySession.has(key) || !bubbleSentBySession.has(key)) && shouldBumpInterruptOnEnqueue(incoming)) bumpInterrupt(key);
       const prev = deferredBySession.get(key);
       if (prev && shouldSplitBurst(prev, incoming)) {
         enqueue({ ...prev });

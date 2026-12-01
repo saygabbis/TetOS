@@ -166,3 +166,34 @@ export async function soundStickerToMp4(stickerPath, audioPath, outputDir) {
   ], { input });
   return r.ok && existsSync(out) ? out : null;
 }
+
+/**
+ * Figurinha animada SEM som → MP4 direto, num passo só (sharp tira os quadros, ffmpeg codifica).
+ * Antes o .toimg fazia GIF (effort 8) → MP4 → ainda mandava o GIF como arquivo: ~30s e pesado.
+ * Repete a animação até ~3s pra figurinha curtinha não piscar e sumir.
+ */
+export async function animatedStickerToMp4(stickerPath, outputDir) {
+  const meta = await sharp(stickerPath, { animated: true, limitInputPixels: false }).metadata();
+  const pages = Math.max(1, Number(meta.pages ?? 1));
+  if (pages <= 1) return null;
+  const out = outFile(outputDir, stickerPath, "toimg", "mp4");
+  const width = meta.width;
+  const height = meta.pageHeight ?? Math.round(meta.height / pages);
+  const delays = Array.isArray(meta.delay) && meta.delay.length ? meta.delay : [];
+  const avgDelay = delays.length ? delays.reduce((a, b) => a + (b > 0 ? b : 100), 0) / delays.length : 100;
+  const fps = Math.max(1, Math.min(30, Math.round(1000 / avgDelay)));
+  const raw = await sharp(stickerPath, { animated: true, pages: -1, limitInputPixels: false })
+    .flatten({ background: "#ffffff" })
+    .raw()
+    .toBuffer();
+  const frames = Math.max(1, Math.floor(raw.length / (width * height * 3)));
+  const videoSecs = frames / fps;
+  const loops = Math.max(1, Math.min(10, Math.ceil(3 / Math.max(0.1, videoSecs))));
+  const input = loops > 1 ? Buffer.concat(Array.from({ length: loops }, () => raw)) : raw;
+  const r = await runFfmpegAsync([
+    "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${width}x${height}`, "-framerate", String(fps), "-i", "pipe:0",
+    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+    ...MP4_OUT, "-an", "-movflags", "+faststart", out
+  ], { input });
+  return r.ok && existsSync(out) ? out : null;
+}

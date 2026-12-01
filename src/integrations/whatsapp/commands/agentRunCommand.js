@@ -65,9 +65,28 @@ export function resolveAgentCommandText(text = "", prefix = ".") {
  * @param {{ remoteJid: string, userId: string, isGroup?: boolean, isOwner?: boolean, quotedMessageId?: string|null, quotedText?: string|null, messageId?: string|null }} p.item
  * @param {(payload: object) => Promise<any>} p.send
  * @param {(messageId: string) => Promise<{ media: any, source: string } | null>} [p.resolveMedia]
+ * @param {(messageId: string) => string|null} [p.quoteParentOf] id da mensagem que essa citava
+ * @param {() => Promise<{ media: any, source: string, messageId?: string } | null>} [p.recentMedia]
+ * @param {{ pending?: Promise<any> }|null} [p.chain] estado compartilhado entre comandos da mesma resposta
  * @returns {Promise<{ ok: boolean, reason?: string, command?: string }>}
  */
-export async function runAgentChatCommand({ text, runtime, mediaCommands, item, send, resolveMedia = null }) {
+function outputKindToType(kind) {
+  if (kind === "image" || kind === "sticker" || kind === "audio" || kind === "document") return kind;
+  if (kind === "gif") return "gif";
+  return "video";
+}
+
+export async function runAgentChatCommand({
+  text,
+  runtime,
+  mediaCommands,
+  item,
+  send,
+  resolveMedia = null,
+  quoteParentOf = null,
+  recentMedia = null,
+  chain = null
+}) {
   const prefix = runtime?.defaults?.commandPrefix ?? ".";
   const resolved = resolveAgentCommandText(text, prefix);
   if (!resolved) return { ok: false, reason: "unknown_command" };
@@ -128,23 +147,55 @@ export async function runAgentChatCommand({ text, runtime, mediaCommands, item, 
   }
 
   if (TARGET_MEDIA_COMMANDS.has(name)) {
-    // Message id explícito no 1º argumento; senão a mensagem marcada; senão a própria mensagem.
+    // Ordem: message id explícito → saída do comando anterior da mesma resposta (".comprimir" e
+    // depois ".scsticker") → mensagem marcada → a que ela citava (cadeia) → a própria mensagem
+    // → a mídia mais recente do chat.
     const explicitId = args[0] && MESSAGE_ID_RE.test(args[0]) ? args[0] : null;
     const rest = explicitId ? args.slice(1) : args;
-    const candidates = [explicitId, item.quotedMessageId, item.messageId].filter(Boolean);
     let target = null;
     let targetId = null;
-    for (const id of candidates) {
-      target = resolveMedia ? await resolveMedia(id) : null;
-      if (target?.media?.path) {
-        targetId = id;
-        break;
+    if (!explicitId && chain?.pending) {
+      const prev = await chain.pending.catch(() => null);
+      if (prev?.path) {
+        target = { media: prev, source: "chain" };
+        targetId = null;
+      }
+    }
+    if (!target) {
+      const seen = new Set();
+      const candidates = [explicitId, item.quotedMessageId];
+      // Segue a citação pra trás (até 3 níveis): "aqui teto" citando a msg que citava o vídeo.
+      let parent = item.quotedMessageId;
+      for (let i = 0; i < 3 && parent && quoteParentOf; i += 1) {
+        parent = quoteParentOf(parent);
+        if (parent) candidates.push(parent);
+      }
+      candidates.push(item.messageId);
+      for (const id of candidates.filter(Boolean)) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const found = resolveMedia ? await resolveMedia(id) : null;
+        if (found?.media?.path) {
+          target = found;
+          targetId = id;
+          break;
+        }
+      }
+    }
+    if (!target && recentMedia) {
+      const recent = await recentMedia();
+      if (recent?.media?.path) {
+        target = recent;
+        targetId = recent.messageId ?? null;
       }
     }
     if (!target?.media?.path) {
       await send({ text: `pra ${prefix}${name} eu preciso de uma mídia: responde a foto/vídeo/áudio/arquivo com o pedido 🙏` });
       return { ok: false, reason: "no_media", command: name };
     }
+    let resolveOut;
+    const outPromise = new Promise((r) => { resolveOut = r; });
+    if (chain) chain.pending = outPromise;
     void mediaCommands
       .runAgentMediaCommand({
         command: name,
@@ -153,9 +204,11 @@ export async function runAgentChatCommand({ text, runtime, mediaCommands, item, 
         media: target.media,
         remoteJid: item.remoteJid,
         userId: item.userId,
-        targetSource: target.source ?? "agent"
+        targetSource: target.source ?? "agent",
+        onOutput: (out) => resolveOut(out?.path ? { type: outputKindToType(out.kind), path: out.path, isAnimated: out.kind === "video" || out.kind === "gif" || Boolean(out.isAnimated) } : null)
       })
-      .catch((err) => console.warn(`[agent.comando] ${name} falhou:`, err?.message ?? err));
+      .catch((err) => console.warn(`[agent.comando] ${name} falhou:`, err?.message ?? err))
+      .finally(() => resolveOut(null));
     return { ok: true, command: name };
   }
 

@@ -12,7 +12,7 @@
  * Formato descoberto por engenharia reversa (bots da comunidade): pode quebrar se o zap mudar.
  */
 import { createCipheriv, createHmac } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import {
   generateWAMessageFromContent,
   getMediaKeys,
@@ -138,6 +138,9 @@ function attachSoundSticker(decoded, raw, P, origDecode) {
   const audio = audioBytes ? P.Message.AudioMessage.decode(audioBytes) : null;
   if (!decoded.stickerMessage) decoded.stickerMessage = sticker;
   if (audio) decoded.stickerMessage.soundAudio = audio;
+  // Diagnóstico: até 12/2026 nenhum som de figurinha recebida tinha sido salvo. Isso mostra se o
+  // campo chega e se o áudio vem dentro dele.
+  console.log(`[figurinha-som] recebida com campo 134 — áudio ${audio ? "encontrado" : "NÃO encontrado"}`);
 }
 
 /** AudioMessage do som de uma figurinha (null se ela não tem som). */
@@ -148,6 +151,38 @@ export function soundAudioOf(stickerMessage) {
 /** Onde fica o som de uma figurinha salva: `<arquivo-da-figurinha>-soundaudio.ogg`. */
 export function soundPathForSticker(stickerPath) {
   return stickerPath ? `${String(stickerPath).replace(/\.[a-z0-9]+$/i, "")}-soundaudio.ogg` : null;
+}
+
+// Som das figurinhas que ELA mandou, pelo hash do arquivo da figurinha. Quando alguém responde
+// .toimg numa figurinha com som que ela fez, a citação não traz o áudio: acha por aqui.
+const SOUND_BY_SHA_DIR = process.env.TETOS_SOUND_BY_SHA_DIR ?? "./data/media/sound-by-sha";
+
+function shaKey(sha) {
+  if (!sha) return null;
+  const buf = Buffer.isBuffer(sha) ? sha : typeof sha === "string" ? Buffer.from(sha, "base64") : Buffer.from(sha);
+  return buf.length ? buf.toString("hex") : null;
+}
+
+export function soundPathBySha(sha) {
+  const key = shaKey(sha);
+  return key ? `${SOUND_BY_SHA_DIR}/${key}.ogg` : null;
+}
+
+function rememberSoundBySha(sha, audio) {
+  try {
+    const path = soundPathBySha(sha);
+    if (!path || !Buffer.isBuffer(audio)) return;
+    mkdirSync(SOUND_BY_SHA_DIR, { recursive: true });
+    writeFileSync(path, audio);
+  } catch {
+    /* bônus: nunca quebra o envio */
+  }
+}
+
+/** Som de uma figurinha que ela mesma mandou (pelo hash), ou null. */
+export function soundForStickerMessage(stickerMessage) {
+  const path = soundPathBySha(stickerMessage?.fileSha256);
+  return path && existsSync(path) ? path : null;
 }
 
 /** Som já baixado dessa figurinha (ou null). */
@@ -229,6 +264,7 @@ export async function sendSoundSticker(socket, jid, payload, { onSent } = {}) {
   full.message[SOUND_BYTES] = lengthField(1, lengthField(FIELD_STICKER, stickerBytes));
 
   await socket.relayMessage(jid, full.message, { messageId: full.key.id });
+  rememberSoundBySha(stickerMsg.fileSha256, audio);
   if (typeof onSent === "function") onSent(full);
   return full;
 }

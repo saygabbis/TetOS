@@ -124,7 +124,8 @@ export async function runPresence(runtime, socket) {
         "playful"
       );
       const texts = regulateBubbles(Array.isArray(replies) ? replies.filter(Boolean) : [], {
-        recentTurns: recentAssistantTurns(history)
+        recentTurns: recentAssistantTurns(history),
+        device: runtime.brainOrchestrator?.life?.device?.() ?? null
       }).texts.slice(0, 2);
       if (!texts.length) continue;
 

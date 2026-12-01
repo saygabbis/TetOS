@@ -11,7 +11,7 @@ function looksLikeQuotedMedia(quoted = "") {
   const q = String(quoted ?? "").toLowerCase();
   return (
     /^\[(sticker|image|video|gif|audio|media|figurinha|imagem)\]/i.test(q) ||
-    /sticker|figurinha|imagem|gif|video/.test(q)
+    /sticker|figurinha|imagem|gif|v[ií]deo|[aá]udio|arquivo/.test(q)
   );
 }
 
@@ -38,6 +38,13 @@ export function looksLikeRepertoireStickerRequest(t = "") {
   return /\b(manda|mande|envia|joga|solta|usa|bota|coloca)\b.*\b(figurinha|sticker|fig)\s+(d[aeo]s?|com|que)\b/.test(
     foldIntentText(t)
   );
+}
+
+/** Pedido pra mandar de novo algo que já está na conversa. */
+export function looksLikeResendRequest(t = "") {
+  const s = foldIntentText(t);
+  return /(de novo|denovo|novamente|outra vez|de volta|reenvi|reencaminh|encaminh)/.test(s) &&
+    !/(vira|transforma|converte|faz(?:er)?|cria)/.test(s);
 }
 
 function resolveMediaCommandFromText(t = "") {
@@ -94,6 +101,8 @@ export function detectAgentMediaReplyIntent(text = "", meta = {}) {
   // mensagem citada (dava "Nao achei midia"). Com mídia citada/anexada, converter continua valendo.
   if (source === "reply_intent" && !isQuotedMedia && looksLikeRepertoireStickerRequest(raw)) return null;
 
+  // "manda isso de novo", "reenvia", "manda de volta" = reenviar o que já existe, não gerar outra.
+  if (looksLikeResendRequest(raw)) return null;
   const command = resolveMediaCommandFromText(foldIntentText(raw));
   if (!command) return null;
 

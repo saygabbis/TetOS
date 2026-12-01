@@ -49,6 +49,15 @@ const shiftYmd = (ymd, days) => {
 const weekdayOf = (ymd) => new Date(`${ymd}T12:00:00Z`).getUTCDay();
 const clamp01 = (n) => Math.max(0, Math.min(1, n));
 
+const PC_ACTIVITY_RE = /\bPC\b|computador|jogando online|editando|mixando|compondo|gravando|fazendo live|\bem call\b|call de collab/i;
+
+/** "pc" se a atividade é no computador, senão "phone" (celular). */
+export function deviceForActivity(label = "") {
+  const text = String(label ?? "");
+  if (/celular/i.test(text)) return "phone";
+  return PC_ACTIVITY_RE.test(text) ? "pc" : "phone";
+}
+
 export class DailyLife {
   /**
    * realism: "full" (padrão — dorme, fica ocupada, responde quando dá), "light" (demoras bem menores,
@@ -361,6 +370,21 @@ export class DailyLife {
               : ""
     );
     return lines.filter(Boolean);
+  }
+
+  /**
+   * De onde ela está digitando agora: "pc" quando a atividade é no computador (jogando no PC,
+   * editando, mixando, live, call…), senão "phone". Muda o jeito das bolhas (maiúscula do teclado
+   * do celular x tudo minúsculo no PC).
+   */
+  device(date = this.now()) {
+    try {
+      const loc = this.locate(date);
+      if (loc?.block?.availability === "away") return "phone";
+      return deviceForActivity(loc?.block?.label);
+    } catch {
+      return "phone";
+    }
   }
 
   // —— Interface antiga do motor de vida ——

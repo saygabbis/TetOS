@@ -29,7 +29,8 @@ export function groupJoinChance({
   const mode = inWindow && !addressedToSomeoneElse ? "window" : "bystander";
   let chance;
   if (mode === "window") {
-    chance = lowSignal ? 0.18 : 0.82;
+    // Antes 0.82: ela seguia quase tudo depois de falar com alguém e parecia que o grupo inteiro era com ela.
+    chance = lowSignal ? 0.15 : 0.6;
   } else {
     // Sem conversa rolando ela não tem contexto pra se meter.
     if (liveMessages < 3) return { mode: null, chance: 0 };

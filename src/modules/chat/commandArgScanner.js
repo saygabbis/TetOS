@@ -13,6 +13,17 @@ function skipSpaces(text, i) {
   return i;
 }
 
+/** Depois da vírgula em `k` vem texto corrido sem aspas (não um argumento de verdade)? */
+function looksLikeProseAfterComma(text, k, quote) {
+  const i = skipSpaces(text, k + 1);
+  if (i >= text.length || text[i] === '"' || text[i] === "'") return false;
+  let j = i;
+  while (j < text.length && text[j] !== "," && text[j] !== ")") j++;
+  const token = text.slice(i, j).trim();
+  if (!token) return false;
+  return /\s/.test(token) || token.endsWith(quote);
+}
+
 /**
  * @param {string} text texto completo da resposta da IA
  * @param {number} start índice logo depois do `(` do comando
@@ -40,6 +51,14 @@ export function scanCommandArgs(text, start) {
         if (c === quote) {
           const k = skipSpaces(text, j + 1);
           if (k >= text.length || text[k] === "," || text[k] === ")") {
+            // `mensagem("posso falar "tropa", só não…")`: a aspa do meio parece fechar, mas depois da
+            // vírgula vem frase solta (com espaço ou terminando na aspa de fora) e não outro argumento.
+            // Antes o resto virava o "id da citação" e a mensagem saía cortada.
+            if (text[k] === "," && looksLikeProseAfterComma(text, k, quote)) {
+              buf += c;
+              j++;
+              continue;
+            }
             closed = true;
             break;
           }

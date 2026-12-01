@@ -93,22 +93,19 @@ const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * - figurinha só se não mandou uma há pouco (`stickerAllowed`).
  */
 export function polishDiscordActions(actions = [], { replyToNames = [], maxLines = 2, stickerAllowed = true } = {}) {
+  // Antes juntava tudo numa mensagem só (o "tcar" e o "tocar*" saíam juntos). Agora cada bolha é uma
+  // mensagem, como no zap; só o excesso acima de maxLines vai junto na última.
   const out = [];
-  const lines = [];
-  let slot = -1;
-  let quoteId = null;
+  const slots = [];
   for (const a of actions) {
     if (a.type === "message" && a.text) {
-      if (slot < 0) {
-        slot = out.length;
-        quoteId = a.quoteId ?? null;
-      }
-      lines.push(String(a.text).trim());
+      slots.push(out.length);
+      out.push({ type: "message", text: String(a.text).trim(), quoteId: a.quoteId ?? null });
     } else if (a.type === "sticker" && !stickerAllowed) continue;
     else out.push(a);
   }
-  if (!lines.length) return out;
-  // Cada bolha antes de juntar: "@Lucas" no começo/fim some; no meio vira só o nome.
+  if (!slots.length) return out;
+  // Cada bolha: "@Lucas" no começo/fim some; no meio vira só o nome.
   const unmark = (line) => {
     let t = line;
     for (const name of replyToNames.filter(Boolean)) {
@@ -120,12 +117,25 @@ export function polishDiscordActions(actions = [], { replyToNames = [], maxLines
     }
     return t.trim();
   };
-  const clean = lines.map(unmark).filter(Boolean);
-  let text = clean.slice(0, maxLines).join("\n");
-  if (clean.length > maxLines) text += ` ${clean.slice(maxLines).join(" ")}`;
   let seen = 0;
-  text = text.replace(/(^|[\s(])@([\p{L}\p{N}_.\-]{2,32})/gu, (all, lead, raw) => (++seen > 1 ? `${lead}${raw}` : all));
-  text = text.replace(/^\s*[,.]\s*/, "").trim();
-  if (text) out.splice(slot, 0, { type: "message", text, quoteId });
-  return out;
+  const keep = new Set();
+  const msgs = slots.map((i) => out[i]);
+  msgs.forEach((m) => {
+    m.text = unmark(m.text)
+      .replace(/(^|[\s(])@([\p{L}\p{N}_.\-]{2,32})/gu, (all, lead, raw) => (++seen > 1 ? `${lead}${raw}` : all))
+      .replace(/^\s*[,.]\s*/, "")
+      .trim();
+  });
+  const live = msgs.filter((m) => m.text);
+  const cap = Math.max(1, maxLines);
+  if (live.length > cap) {
+    const extra = live.splice(cap);
+    live[cap - 1].text += ` ${extra.map((m) => m.text).join(" ")}`;
+  }
+  // Só a primeira bolha cita.
+  live.forEach((m, i) => {
+    if (i > 0) m.quoteId = null;
+    keep.add(m);
+  });
+  return out.filter((a) => a.type !== "message" || keep.has(a));
 }

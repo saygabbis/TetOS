@@ -466,6 +466,38 @@ const PRESENCE_RESUBSCRIBE_MS = 10 * 60 * 1000;
 /** Quem manda msg sem ter ativado o PV recebe a instrução no máximo uma vez nesse intervalo. */
 const ACTIVATION_HINT_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 
+
+
+/** Tipo do protocolMessage de edição no WhatsApp (WAProto ProtocolMessage.Type.MESSAGE_EDIT). */
+const PROTOCOL_MESSAGE_EDIT = 14;
+
+/**
+ * Mensagem sintética pra uma edição: o texto mostra antes/depois e avisa que é reformulação (não
+ * assunto novo). Mantém o contextInfo (reply/menção) da versão editada.
+ */
+export function buildEditedMessage({ before = null, after = "", edited = {} } = {}) {
+  const prev = String(before ?? "").trim();
+  const text = prev
+    ? `[editou a mensagem — antes: "${prev}" · agora: "${after}". É correção/reformulação do que já disse, não msg nova: releia o papo com a versão nova e só responda se mudar algo]`
+    : `[editou uma mensagem — agora diz: "${after}". É correção/reformulação, não msg nova: só responda se mudar algo]`;
+  const contextInfo = edited?.extendedTextMessage?.contextInfo ?? undefined;
+  return { extendedTextMessage: { text, ...(contextInfo ? { contextInfo } : {}) } };
+}
+
+/** Rótulo da mídia citada quando ela não tem texto: "[vídeo]", "[figurinha]"… */
+function quotedMediaLabel(quoted = null) {
+  if (!quoted) return "";
+  const m = quoted.ephemeralMessage?.message ?? quoted.viewOnceMessage?.message ?? quoted.viewOnceMessageV2?.message ?? quoted;
+  if (m.videoMessage) return m.videoMessage.gifPlayback ? "[gif]" : "[vídeo]";
+  if (m.stickerMessage) return "[figurinha]";
+  if (m.audioMessage) return m.audioMessage.ptt ? "[áudio de voz]" : "[áudio]";
+  if (m.imageMessage) return "[imagem]";
+  if (m.documentMessage || m.documentWithCaptionMessage) return "[arquivo]";
+  if (m.pollCreationMessage || m.pollCreationMessageV3) return "[enquete]";
+  if (m.locationMessage) return "[localização]";
+  return "";
+}
+
 export function registerMessageHandler({ socket, runtime, role = "full" }) {
   if (socket.__tetosHandlerRegistered) return;
   socket.__tetosHandlerRegistered = true;
@@ -730,7 +762,7 @@ export function registerMessageHandler({ socket, runtime, role = "full" }) {
 
     for (const incoming of batch) {
       try {
-        const rawIncomingMessage = incoming?.message ?? {};
+        let rawIncomingMessage = incoming?.message ?? {};
         const viewOnceStubOnly = !incoming?.message && isViewOnceStub(incoming);
         if (!incoming?.message && !viewOnceStubOnly) {
           // Mensagem que chegou sem conteúdo porque o WhatsApp não conseguiu descriptografar
@@ -749,7 +781,30 @@ export function registerMessageHandler({ socket, runtime, role = "full" }) {
           continue;
         }
         const protocolMessage = rawIncomingMessage?.protocolMessage;
-        if (protocolMessage?.key) {
+        // Mensagem EDITADA (protocolMessage tipo 14): antes era tratada como apagada e sumia. Agora vira
+        // uma mensagem normal da mesma pessoa mostrando o antes e o depois, pra ela reler como correção.
+        const editedProto = protocolMessage?.type === PROTOCOL_MESSAGE_EDIT ? protocolMessage?.editedMessage : null;
+        if (protocolMessage?.key && editedProto && !incoming.key?.fromMe) {
+          const editedId = protocolMessage.key.id ?? null;
+          const before = editedId ? messageSnapshotById.get(editedId)?.text ?? null : null;
+          const after = extractText(unwrapMessage(editedProto)).trim();
+          if (!after) continue;
+          const synthetic = buildEditedMessage({ before, after, edited: unwrapMessage(editedProto) });
+          console.log(`${waLogPrefix} mensagem editada ${editedId ?? "?"}: "${String(before ?? "?").slice(0, 60)}" → "${after.slice(0, 60)}"`);
+          runtime.eventLedger?.append?.({
+            eventType: "message.edited",
+            messageId: editedId,
+            remoteJid: incoming.key?.remoteJid ?? null,
+            beforeText: before,
+            afterText: after
+          });
+          if (editedId) {
+            const snap = messageSnapshotById.get(editedId);
+            if (snap) messageSnapshotById.set(editedId, { ...snap, text: after });
+          }
+          incoming.message = synthetic;
+          rawIncomingMessage = synthetic;
+        } else if (protocolMessage?.key) {
           const deletedId = protocolMessage.key?.id ?? null;
           const deletedRemoteJid = protocolMessage.key?.remoteJid ?? incoming.key?.remoteJid ?? null;
           const previous = deletedId ? messageSnapshotById.get(deletedId) : null;
@@ -1415,7 +1470,8 @@ export function registerMessageHandler({ socket, runtime, role = "full" }) {
               // Não renova a janela: só falar COM ela estende a conversa.
               groupEngagementActive = true;
               isDirect = false;
-              if (join.mode === "bystander") groupAddressKind = "bystander";
+              // "window": não chamaram ela, só estava no papo com a pessoa — o prompt pede pra ler se era com ela.
+              groupAddressKind = join.mode === "bystander" ? "bystander" : "window";
             }
             logThinking(runtime, {
               phase: join.mode ? "group_join" : "group_filtered",
@@ -1561,11 +1617,22 @@ export function registerMessageHandler({ socket, runtime, role = "full" }) {
           });
         }
 
-        const quotedMessage =
+        // Citou MÍDIA: diz qual, de quem e o id — senão ela pergunta "qual delas?" com a fig marcada.
+        const quotedMediaKind = quotedMediaLabel(contextInfo?.quotedMessage);
+        const quotedMediaTag = quotedMediaKind && stanzaId
+          ? `${quotedMediaKind.slice(0, -1)} que ${isReplyToBot ? "VOCÊ (Teto) mandou" : "a pessoa mandou"} · id ${stanzaId} — é DESSA que estão falando]`
+          : "";
+        const quotedMessageBase =
           quotedFromProto ||
           (contextInfo?.quotedMessage ? extractText(contextInfo.quotedMessage).trim() : "") ||
           quotedSnapshot?.text ||
+          (stanzaId ? chatMessageIndex?.get?.(remoteJid, stanzaId)?.text ?? "" : "") ||
+          // Citou mídia sem legenda (vídeo, figurinha, áudio): antes ia vazio e ela não sabia do que falavam.
+          quotedMediaLabel(contextInfo?.quotedMessage) ||
           "";
+        const quotedMessage = quotedMediaTag
+          ? [quotedMediaTag, quotedMessageBase && quotedMessageBase !== quotedMediaKind ? quotedMessageBase : ""].filter(Boolean).join(" ")
+          : quotedMessageBase;
         const replyThreadContext =
           stanzaId && chatMessageIndex
             ? chatMessageIndex.buildReplyContext(remoteJid, stanzaId, 14)

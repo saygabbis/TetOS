@@ -88,8 +88,8 @@ describe("governar risada e figurinha", () => {
     expect(out).toEqual([{ type: "message", text: "como eu vou esquecer de vc, boba" }]);
   });
 
-  it("regulador: no máximo uma risada por resposta, até 6 k", () => {
-    expect(regulateBubbles(["KKKKKKKKKKKKK mds", "vc é doida kkkk", "kkkkkk"]).texts).toEqual(["KKKKKK mds", "vc é doida"]);
+  it("regulador: no máximo uma risada por resposta, até 16 k", () => {
+    expect(regulateBubbles(["KKKKKKKKKKKKK mds", "vc é doida kkkk", "kkkkkk"]).texts).toEqual(["KKKKKKKKKKKKK mds", "vc é doida"]);
     expect(stripLaughter("ahaha que isso rsrs kkk", { keep: 0 })).toBe("que isso");
   });
 });

@@ -536,6 +536,7 @@ export function createDiscordConversation({ runtime, client, state, media, inbox
     const regulated = regulateMessageActions(resolveOutgoingActions(actions), {
       isGroup: !last.isDM,
       dropIfAllRepeated: !last.isDM,
+      device: runtime.brainOrchestrator?.life?.device?.() ?? null,
       recentTurns: recentAssistantTurns(markAt >= 0 ? historyNow.slice(0, markAt + 1) : [])
     });
     const toRun = resolveOutgoingActions(sanitizeOutgoingActions(regulated, { messageKey: { id: last.messageId }, quotedMessageId: last.quoted?.id ?? null, isReply: last.isReply }));
@@ -610,7 +611,15 @@ export function createDiscordConversation({ runtime, client, state, media, inbox
     const sentTexts = [];
     let callHandled = false;
     for (const [i, action] of actions.entries()) {
-      if (i > 0) await sleep(between(700, 1400));
+      if (i > 0) {
+        // Bolha seguinte: "digitando…" com tempo proporcional ao tamanho, como gente.
+        if (action.type === "message" && action.text) {
+          await channel.sendTyping?.().catch(() => {});
+          await sleep(Math.min(3500, between(500, 900) + String(action.text).length * 35));
+        } else {
+          await sleep(between(700, 1400));
+        }
+      }
       try {
         if (action.type === "message" && action.text) {
           const ref = action.quoteId && /^\d{15,}$/.test(String(action.quoteId)) ? String(action.quoteId) : replyTo;

@@ -30,6 +30,21 @@ export class ChatMediaHistoryStore {
     return list.length ? list[list.length - 1] : null;
   }
 
+  /** Mídia mais recente do chat inteiro (qualquer pessoa), se não for velha demais. */
+  latestInChat(chatId, maxAgeMs = 30 * 60 * 1000) {
+    const chat = String(chatId ?? "");
+    if (!chat) return null;
+    let best = null;
+    for (const [scope, list] of this.itemsByScope.entries()) {
+      if (scope !== chat && !scope.startsWith(`${chat}::`)) continue;
+      const last = list[list.length - 1];
+      if (last && (!best || Date.parse(last.ts) > Date.parse(best.ts))) best = last;
+    }
+    if (!best) return null;
+    const age = Date.now() - Date.parse(best.ts);
+    return Number.isFinite(age) && age <= maxAgeMs ? best : null;
+  }
+
   /** Busca mídia indexada pelo message id (varre escopos do chat). */
   findByMessageId(chatId, messageId) {
     const chat = String(chatId ?? "");

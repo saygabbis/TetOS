@@ -91,7 +91,10 @@ export function parseActionCommands(rawText) {
       }
     }
     
-    if (cmd === "comando" || cmd === "executar") {
+    if (cmd === "reenviar" || cmd === "encaminhar" || cmd === "resend") {
+      // reenviar() = a mensagem marcada; reenviar("id") = uma específica (figurinha, mídia, texto).
+      actions.push({ type: "resend", id: String(args[0] ?? "").trim() || null });
+    } else if (cmd === "comando" || cmd === "executar") {
       // Qualquer comando do bot pela conversa: comando(".dado 2d6"), comando(".mp3 <link> 320").
       const cmdText = args.join(" ").trim();
       if (cmdText) actions.push({ type: "run_command", text: cmdText });

@@ -136,8 +136,8 @@ export function formatGroupRosterBlock(roster) {
     "Nunca cite número de telefone ou id numérico; diga o nome (ex.: Gabbis, Duda).",
     "O número/LID da própria Teto (conta do bot) NÃO é um membro do grupo — não marque como se fosse Gabbis ou outra pessoa.",
     "TRADUTOR DE MENÇÕES: você pode escrever @Gabbis ou @gabbis (maiúscula/minúscula) — o sistema traduz para a menção real no WhatsApp.",
-    "Prefixo parcial também vale se for único no grupo: @Kzer pode marcar quem se chama Kzer0 (desde que não haja outra pessoa com nome parecido).",
-    "Apelidos listados (também:, Teto chama:) também funcionam com @ — ex.: @Kzer se for apelido da pessoa.",
+    "Prefixo parcial também vale se for único no grupo: @Gabb pode marcar quem se chama Gabbis (desde que não haja outra pessoa com nome parecido).",
+    "Apelidos listados (também:, Teto chama:) também funcionam com @ — ex.: @Gabb se for apelido da pessoa. Nome com número faz parte do nome: Kzer0 é Kzer0, nunca 'Kzer'.",
     "Para marcar DE VERDADE (notificação azul), use @ antes do nome; sem @ é só texto comum."
   ];
 }

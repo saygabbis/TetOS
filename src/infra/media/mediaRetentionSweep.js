@@ -112,12 +112,16 @@ export async function runMediaRetentionSweep({
   maxBytes,
   visualAnalysesPath,
   multimodalMemoryPath,
-  logger
+  logger,
+  graceMs = 2 * 60 * 60 * 1000
 }) {
   const rootAbs = resolveProjectPath(mediaRoot);
   const archiveKnowledgeDir = path.join(rootAbs, "_archive", "knowledge");
   const skipDirs = new Set(["_archive"]);
 
+  // Nunca apaga o que é recente: pode estar no meio de um comando (o áudio da figurinha sumia
+  // entre ser gerado e ser enviado) ou ser a mídia que alguém vai pedir daqui a pouco.
+  const now = Date.now();
   const files = listFilesRecursive(rootAbs, skipDirs);
   let total = files.reduce((s, f) => s + f.size, 0);
   if (total <= maxBytes) return { prunedBytes: 0, deleted: 0, archived: 0 };
@@ -145,6 +149,7 @@ export async function runMediaRetentionSweep({
 
   for (const f of ordered) {
     if (total <= maxBytes) break;
+    if (now - f.mtime < graceMs) continue;
     const pathNorm = path.normalize(f.path);
     const inDerived = pathNorm.includes(derivedMarker);
 

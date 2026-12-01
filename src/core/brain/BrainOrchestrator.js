@@ -215,7 +215,8 @@ export class BrainOrchestrator {
         channelScope: turnContext.channelScope ?? (turnContext.isGroup ? `group:${turnContext.channelId}` : "direct"),
         message: turnContext.message,
         tone: turnContext.tone,
-        isVulnerable: turnContext.isVulnerable
+        isVulnerable: turnContext.isVulnerable,
+        isOwner: Boolean(turnContext.isOwner)
       });
     }
 

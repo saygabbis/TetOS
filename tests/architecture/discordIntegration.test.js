@@ -220,7 +220,11 @@ describe("Discord: modos, ritmo, silêncio e acabamento", () => {
       [{ type: "sticker", key: "x" }, { type: "message", text: "@Lucas mds vc é obcecado kkk" }, { type: "message", text: "sonha alto @Lucas" }, { type: "message", text: "e @Ana e @Bia?" }],
       { replyToNames: ["Lucas"], maxLines: 2 }
     );
-    expect(out).toEqual([{ type: "sticker", key: "x" }, { type: "message", text: "mds vc é obcecado kkk\nsonha alto e @Ana e Bia?", quoteId: null }]);
+    expect(out).toEqual([
+      { type: "sticker", key: "x" },
+      { type: "message", text: "mds vc é obcecado kkk", quoteId: null },
+      { type: "message", text: "sonha alto e @Ana e Bia?", quoteId: null }
+    ]);
     expect(polishDiscordActions([{ type: "sticker", key: "x" }, { type: "message", text: "oi" }], { stickerAllowed: false })).toEqual([{ type: "message", text: "oi", quoteId: null }]);
     expect(polishDiscordActions([{ type: "message", text: "uai @Neguinho mais malandro, sério?" }], { replyToNames: ["Neguinho mais malandro"] })[0].text).toBe("uai Neguinho mais malandro, sério?");
   });

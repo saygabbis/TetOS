@@ -10,7 +10,9 @@ import { hasLaughter, stripLaughter } from "../../core/mind/toneReader.js";
 
 const DM_MAX_BUBBLES = 3;
 const GROUP_MAX_BUBBLES = 2;
-const MAX_CAPS_RUN_WORDS = 2;
+// Caps de ênfase/intensidade é natural ("CEEEEEERTO", "PARA"): só corta frase inteira gritada.
+const MAX_CAPS_RUN_WORDS = 4;
+const TINY_BUBBLE_CHARS = 22;
 
 /** Interjeições que viram tique quando abrem toda resposta. */
 const OPENERS = [
@@ -213,7 +215,28 @@ export function recentAssistantTurns(history = [], max = 4) {
  *   `structural: false` só mexe no texto de cada bolha (não junta, não remove) — usado no histórico.
  * @returns {{ texts: string[], mergedFrom: Map<number, number[]> }} `mergedFrom[i]` = índices originais que viraram a bolha i.
  */
-export function regulateBubbles(texts = [], { isGroup = false, recentTurns = [], maxParts = Infinity, structural = true, dropIfAllRepeated = false } = {}) {
+/**
+ * Primeira letra da bolha como sairia do teclado: "phone" → maiúscula (o corretor do celular faz
+ * isso sozinho, inclusive "Kkkkk"); "pc" → minúscula. Não mexe em palavra toda em CAPS, sigla,
+ * link nem menção.
+ */
+export function applyDeviceCase(text, device) {
+  const s = String(text ?? "");
+  if (device !== "phone" && device !== "pc") return s;
+  if (/^\s*(@|https?:\/\/|www\.)/i.test(s)) return s;
+  const m = /^(\s*)(\p{L}[\p{L}\p{N}]*)/u.exec(s);
+  if (!m) return s;
+  const word = m[2];
+  if (word.length > 1 && word === word.toUpperCase() && word !== word.toLowerCase()) return s;
+  if (ACRONYMS.has(word.toLowerCase())) return s;
+  const first = word[0];
+  const fixed = device === "phone" ? first.toUpperCase() : first.toLowerCase();
+  if (fixed === first) return s;
+  const at = m[1].length;
+  return s.slice(0, at) + fixed + s.slice(at + 1);
+}
+
+export function regulateBubbles(texts = [], { isGroup = false, recentTurns = [], maxParts = Infinity, structural = true, dropIfAllRepeated = false, device = null } = {}) {
   let rows = texts
     .map((text, index) => ({ text: tamePunctuation(String(text ?? "").trim()), from: [index] }))
     .filter((r) => r.text);
@@ -265,7 +288,7 @@ export function regulateBubbles(texts = [], { isGroup = false, recentTurns = [],
 
   // 3) CAPS: no máximo um trecho curto por resposta, e nenhum se a anterior já gritou.
   const shoutedLastTurn = (recentTurns[0] ?? []).some(hasShouting);
-  let capsBudget = shoutedLastTurn ? 0 : 1;
+  let capsBudget = shoutedLastTurn ? 1 : 2;
   for (const r of rows) {
     const runs = shoutRuns(r.text);
     for (let k = runs.length - 1; k >= 0; k -= 1) {
@@ -280,7 +303,8 @@ export function regulateBubbles(texts = [], { isGroup = false, recentTurns = [],
   let laughLeft = 1;
   for (const r of rows) {
     const before = r.text;
-    r.text = stripLaughter(before, { keep: laughLeft, maxLen: 6 });
+    // Tamanho da risada = intensidade: deixa até ~16 k (antes cortava em 6).
+    r.text = stripLaughter(before, { keep: laughLeft, maxLen: 16 });
     if (hasLaughter(r.text)) laughLeft = 0;
   }
   if (structural) {
@@ -289,13 +313,18 @@ export function regulateBubbles(texts = [], { isGroup = false, recentTurns = [],
   }
 
   // 5) Anti-flood: poucas bolhas; o excesso vai junto na última (quebra de linha, como gente faz).
-  const cap = Math.max(1, Math.min(isGroup ? GROUP_MAX_BUBBLES : DM_MAX_BUBBLES, maxParts || Infinity));
+  // Bolhinhas de poucas palavras ("oxi" / "q isso" / "kkkkk") podem vir uma a mais: é picadinho, não flood.
+  const tiny = rows.every((r) => r.text.length <= TINY_BUBBLE_CHARS);
+  const cap = Math.max(1, Math.min((isGroup ? GROUP_MAX_BUBBLES : DM_MAX_BUBBLES) + (tiny ? 1 : 0), maxParts || Infinity));
   if (structural && rows.length > cap) {
     const head = rows.slice(0, cap - 1);
     const tail = rows.slice(cap - 1);
     head.push({ text: tail.map((r) => r.text).join("\n"), from: tail.flatMap((r) => r.from) });
     rows = head;
   }
+
+  // 6) Teclado: no celular a primeira letra de cada bolha sai maiúscula (corretor), no PC sai minúscula.
+  if (device) rows.forEach((r) => (r.text = applyDeviceCase(r.text, device)));
 
   const mergedFrom = new Map(rows.map((r, i) => [i, r.from]));
   return { texts: rows.map((r) => r.text), mergedFrom };

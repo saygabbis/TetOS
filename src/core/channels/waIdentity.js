@@ -17,8 +17,10 @@ import {
 export function cleanDisplayName(raw = "") {
   const s = String(raw ?? "").trim();
   if (!s) return "";
-  const m = s.match(/^([\p{L}][\p{L}\s'-]{0,28})/u);
-  return (m ? m[1] : s).trim().replace(/\s+/g, " ");
+  // Número grudado no nome faz parte dele ("Kzer0" é Kzer0, não "Kzer"); palavra que começa com
+  // número ou emoji ("Ana 2003", "Bia ✨") para o nome ali.
+  const m = s.match(/^[\p{L}][\p{L}\p{N}'-]*(?:\s+[\p{L}][\p{L}\p{N}'-]*)*/u);
+  return (m ? m[0] : s).slice(0, 29).trim().replace(/\s+/g, " ");
 }
 
 export function extractLocalPart(jidOrId = "") {

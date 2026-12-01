@@ -15,18 +15,19 @@ describe("regulador de estilo", () => {
     expect(tamePunctuation("sério!!!! como assim????? ?!?!?!")).toBe("sério!! como assim?? ?!");
   });
 
-  it("deixa só um trecho curto em CAPS por resposta", () => {
-    expect(run(["MENTIRA!! KKKKKKK", "MEU DEUS GABBIS!!!", "conta"])).toEqual(["MENTIRA!! KKKKKK", "meu deus gabbis!!", "conta"]);
+  it("CAPS de ênfase fica (até dois trechos curtos por resposta)", () => {
+    expect(run(["MENTIRA!! KKKKKKK", "MEU DEUS GABBIS!!!", "conta"])).toEqual(["MENTIRA!! KKKKKKK", "MEU DEUS GABBIS!!", "conta"]);
+    expect(run(["CEEEEEEEEEERTO kkkkkkkkkk"])).toEqual(["CEEEEEEEEEERTO kkkkkkkkkk"]);
   });
 
   it("frase inteira gritando vira minúscula; risada e sigla ficam", () => {
     expect(run(["EU TO MUITO FELIZ HOJE kkkk"])).toEqual(["eu to muito feliz hoje kkkk"]);
-    expect(run(["KKKKKKKKKKK"])).toEqual(["KKKKKK"]); // risada longa é cortada em 6
+    expect(run(["KKKKKKKKKKKKKKKKKKKKKK"])).toEqual(["KKKKKKKKKKKKKKKK"]); // risada = intensidade, corta só acima de 16
     expect(run(["vou no evento de UTAU com a Miku"])).toEqual(["vou no evento de UTAU com a Miku"]);
   });
 
-  it("não grita duas respostas seguidas", () => {
-    expect(run(["NÃO acredito"], { recentTurns: [["MENTIRA kkk"]] })).toEqual(["não acredito"]);
+  it("depois de gritar, só um trecho de CAPS na seguinte", () => {
+    expect(run(["NÃO acredito", "PARA"], { recentTurns: [["MENTIRA kkk"]] })).toEqual(["NÃO acredito", "para"]);
   });
 
   it("tira interjeição que abriu a resposta anterior", () => {
@@ -41,10 +42,20 @@ describe("regulador de estilo", () => {
     expect(extractOpener("KKKKK que isso")).toBe("<risada>");
   });
 
-  it("limita bolhas: 3 no PV, 2 no grupo, juntando o excesso", () => {
-    expect(run(["a", "b", "c", "d"])).toEqual(["a", "b", "c\nd"]);
-    expect(run(["a", "b", "c"], { isGroup: true })).toEqual(["a", "b\nc"]);
+  it("limita bolhas: 3 no PV, 2 no grupo, juntando o excesso (bolhinhas curtas: uma a mais)", () => {
+    const L = (c) => `${c} essa aqui é uma bolha comprida de verdade`;
+    expect(run([L("a"), L("b"), L("c"), L("d")])).toEqual([L("a"), L("b"), `${L("c")}\n${L("d")}`]);
+    expect(run([L("a"), L("b"), L("c")], { isGroup: true })).toEqual([L("a"), `${L("b")}\n${L("c")}`]);
+    expect(run(["a", "b", "c", "d", "e"])).toEqual(["a", "b", "c", "d\ne"]);
+    expect(run(["a", "b", "c", "d"], { isGroup: true })).toEqual(["a", "b", "c\nd"]);
     expect(run(["a", "b", "c"], { maxParts: 1 })).toEqual(["a\nb\nc"]);
+  });
+
+  it("teclado: celular põe maiúscula no começo da bolha, PC deixa minúscula", () => {
+    expect(run(["oxi", "kkkkk", "q isso"], { device: "phone" })).toEqual(["Oxi", "Kkkkk", "Q isso"]);
+    expect(run(["Oxi", "Q isso"], { device: "pc" })).toEqual(["oxi", "q isso"]);
+    expect(run(["@Kzer vem cá"], { device: "pc" })).toEqual(["@Kzer vem cá"]);
+    expect(run(["PC novo"], { device: "pc" })).toEqual(["PC novo"]);
   });
 
   it("remove bolha repetida", () => {
@@ -60,7 +71,7 @@ describe("regulador de estilo", () => {
       { type: "sticker", key: "x" },
       { type: "message", text: "c" },
       { type: "message", text: "d", quoteId: "Q2" }
-    ]);
+    ], { maxParts: 3 });
     expect(out).toEqual([
       { type: "react", emoji: "😂" },
       { type: "message", text: "a", quoteId: "Q1" },
@@ -81,7 +92,7 @@ describe("regulador de estilo", () => {
 
   it("histórico: corrige o texto sem mexer em comando nem id", () => {
     const raw = 'reagir("😂")\nmensagem("MEU DEUS QUE ISSO!!!!", "AC985DDE6BDE2CD")\n---\nmensagem("conta TUDO")';
-    expect(tameRawReply(raw)).toBe('reagir("😂")\nmensagem("meu deus que isso!!", "AC985DDE6BDE2CD")\n---\nmensagem("conta TUDO")');
+    expect(tameRawReply(raw)).toBe('reagir("😂")\nmensagem("MEU DEUS QUE ISSO!!", "AC985DDE6BDE2CD")\n---\nmensagem("conta TUDO")');
   });
 });
 

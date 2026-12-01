@@ -4,6 +4,23 @@ const DEFAULT_STATE = { bonds: {} };
 
 const clamp01 = (value) => Math.max(0, Math.min(1, value));
 
+// Antes cada mensagem somava um pouco, sem teto: todo mundo que falava muito chegava a 1.00 e a
+// intimidade não distinguia mais ninguém. Agora papo comum leva no máximo a "amigo" (PLAIN_CAP);
+// acima disso só com carinho de verdade (amor, saudade, beijo…), e sem carinho volta devagar.
+export const PLAIN_INTIMACY_CAP = 0.72;
+const AFFECTION_RE = /(^|[^\p{L}])(amor|te amo|amo vc|amo voce|amo você|lindinha|lindona|meu bem|saudade|beij\p{L}*|cafun[eé]|xero|chamego|moz[aã]o)(?![\p{L}])|💋|😘|🥰|😍|❤|🫂|💕|💖/iu;
+const CONFLICT_RE = /(^|[^\p{L}])(idiota|te odeio|nunca mais fala comigo|vai se f\p{L}*|cala (a )?boca)(?![\p{L}])/iu;
+const JOKING_RE = /k{3,}|ka(ka)+|rs(rs)+|hah?a|😂|🤣|😭|🙄|😝|😜/i;
+
+/** Nível em palavras, pro prompt (número cru não diz nada pro modelo). */
+export function intimacyLevel(intimacy = 0) {
+  const v = Number(intimacy) || 0;
+  if (v >= 0.85) return "íntima (pode chamegar, chavecar de volta, zoar pesado com carinho)";
+  if (v >= 0.6) return "amigo (zoeira à vontade, carinho de amiga, sem chamego)";
+  if (v >= 0.4) return "conhecido (simpática e solta, mas sem intimidade nem chaveco)";
+  return "pouca intimidade (mais na dela, sem zoar pesado)";
+}
+
 function bondKey(userId, channelScope) {
   return `${String(userId ?? "default")}::${String(channelScope ?? "direct")}`;
 }
@@ -79,19 +96,28 @@ export class TrustIntimacySystem {
     return { allowed: true, bond };
   }
 
-  recordInteraction({ userId, channelScope = "direct", message = "", isVulnerable = false } = {}) {
+  recordInteraction({ userId, channelScope = "direct", message = "", isVulnerable = false, isOwner = false } = {}) {
     const text = String(message ?? "").toLowerCase();
-    if (/\b(briga|idiota|some|cal[aá] a boca|te odeio|nunca mais)\b/.test(text)) {
+    // Briga de verdade; zoeira com risada ("cala boca kkkk") não conta.
+    if (CONFLICT_RE.test(text) && !JOKING_RE.test(text)) {
       return this.rupture(userId, channelScope, { reason: "conflict_in_message" });
     }
     if (isVulnerable) {
       return this.recordVulnerability(userId, channelScope);
     }
+    const bond = this.getBond(userId, channelScope);
+    if (isOwner) bond.owner = true;
+    const affectionate = AFFECTION_RE.test(text);
+    if (affectionate) bond.lastAffectionAt = new Date().toISOString();
+    const cap = isOwner || affectionate ? 1 : PLAIN_INTIMACY_CAP;
     const longMsg = text.length > 120;
+    // Cresce cada vez mais devagar perto do teto (rendimento decrescente).
+    const room = Math.max(0, cap - bond.intimacy);
+    const base = affectionate ? 0.02 : longMsg ? 0.012 : 0.006;
     return this.reinforce(userId, channelScope, {
       trust: longMsg ? 0.015 : 0.008,
-      intimacy: longMsg ? 0.012 : 0.006,
-      reason: "interaction"
+      intimacy: Math.min(base, room * 0.25),
+      reason: affectionate ? "affection" : "interaction"
     });
   }
 
@@ -114,9 +140,16 @@ export class TrustIntimacySystem {
 
   tick({ hoursElapsed = 1 } = {}) {
     const decay = hoursElapsed / (24 * 7);
+    const now = Date.now();
     for (const bond of Object.values(this.data.bonds)) {
       if (bond.rupture > 0) {
         bond.rupture = clamp01(bond.rupture - decay * 0.02);
+      }
+      // Acima de "amigo" sem carinho há 2 semanas: volta devagar (~0.01 por dia) até o teto comum.
+      // A dona nunca cai.
+      const lastAff = bond.lastAffectionAt ? Date.parse(bond.lastAffectionAt) : 0;
+      if (!bond.owner && bond.intimacy > PLAIN_INTIMACY_CAP && now - lastAff > 14 * 24 * 3600_000) {
+        bond.intimacy = Math.max(PLAIN_INTIMACY_CAP, bond.intimacy - (hoursElapsed / 24) * 0.01);
       }
     }
     this.save();

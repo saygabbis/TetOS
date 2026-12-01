@@ -3,12 +3,13 @@ import { probeStickerIsAnimated } from "../../../core/media/stickerAnimation.js"
 import { fileExtFromDocumentMessage } from "../media/mediaStore.js";
 import { findMediaOnDisk } from "./agentMediaResolver.js";
 import { extractContextInfo } from "../inbound/messageContext.js";
-import { existingStickerSound, persistStickerSound } from "../media/soundSticker.js";
+import { existingStickerSound, persistStickerSound, soundForStickerMessage } from "../media/soundSticker.js";
 
 /** Figurinha com som: baixa o áudio junto (falha aqui nunca derruba o comando). */
 async function withStickerSound(media, stickerMessage, downloadContentFromMessage) {
   if (!media?.path || media.type !== "sticker") return media;
   let soundAudioPath = existingStickerSound(media.path);
+  if (!soundAudioPath && stickerMessage) soundAudioPath = soundForStickerMessage(stickerMessage);
   if (!soundAudioPath && stickerMessage) {
     soundAudioPath = await persistStickerSound({ stickerMessage, stickerPath: media.path, downloadContentFromMessage }).catch(() => null);
   }
