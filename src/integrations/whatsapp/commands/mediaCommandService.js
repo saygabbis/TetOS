@@ -37,7 +37,9 @@ import {
 } from "../media/waMediaPayload.js";
 
 /** .ssticker/.sfsticker/.scsticker → modo de recorte da figurinha com som. */
-const SOUND_STICKER_MODES = Object.freeze({ ssticker: "stretch", sfsticker: "contain", scsticker: "crop" });
+const SOUND_STICKER_MODES = Object.freeze({ ssticker: "stretch", sfsticker: "contain", scsticker: "crop", sbsticker: "border" });
+/** .bsticker/.sbsticker: igual ao f (inteira), mas com borda colorida (padrão preta) em vez de transparente. */
+const borderMode = (mode, color) => (mode === "border" ? `border-${color || "000000"}` : mode);
 /** .stickerinserir: espera o áudio por 3 min. */
 const STICKER_INSERT_TTL_MS = 3 * 60 * 1000;
 const AUDIO_ID_ARG_RE = /^(?:som|audio|áudio|s):([0-9A-F]{12,40})$/i;
@@ -396,7 +398,7 @@ export class MediaCommandService {
       await this.runImageCommand(parsedCommand, remoteJid, ctx.userId ?? null, [resolved.media]);
       return true;
     }
-    const stickerCommands = ["sticker", "fsticker", "csticker"];
+    const stickerCommands = ["sticker", "fsticker", "csticker", "bsticker"];
     if (stickerCommands.includes(parsedCommand.command)) {
       const durationResolved = resolveStickerArgs(parsedCommand.args ?? []);
       if (durationResolved.error) {
@@ -405,7 +407,9 @@ export class MediaCommandService {
       }
       await this.sendPresence("composing", remoteJid);
       const mode =
-        parsedCommand.command === "fsticker"
+        parsedCommand.command === "bsticker"
+          ? borderMode("border", durationResolved.color)
+          : parsedCommand.command === "fsticker"
           ? "contain"
           : parsedCommand.command === "csticker"
             ? "crop"
@@ -525,7 +529,7 @@ export class MediaCommandService {
       return true;
     }
     await this.sendPresence("composing", remoteJid);
-    const output = await this.mediaProcessor.toSoundSticker(resolved.media, SOUND_STICKER_MODES[parsedCommand.command], {
+    const output = await this.mediaProcessor.toSoundSticker(resolved.media, borderMode(SOUND_STICKER_MODES[parsedCommand.command], durationResolved.color), {
       maxDurationMs: durationResolved.maxDurationMs,
       compression: durationResolved.compression ?? null,
       audioPath
@@ -919,7 +923,7 @@ export class MediaCommandService {
         if (cmd === "toimg") {
           await this.sendPresence("composing", remoteJid);
           await this.safeSendMessage(remoteJid, { text: "Convertendo figurinha..." });
-        } else if (["sticker", "fsticker", "csticker"].includes(cmd)) {
+        } else if (["sticker", "fsticker", "csticker", "bsticker"].includes(cmd)) {
           await this.sendPresence("composing", remoteJid);
           await this.safeSendMessage(remoteJid, {
             text: "Gerando figurinha... pode demorar um pouco em GIF/video."

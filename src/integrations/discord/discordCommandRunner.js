@@ -26,6 +26,7 @@ export const TETO_COLOR = 0xd9304f;
 export const DISCORD_MEDIA_COMMANDS = new Set([
   "sticker",
   "fsticker",
+  "bsticker",
   "csticker",
   "toimg",
   "optimize",

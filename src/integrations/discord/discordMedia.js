@@ -170,11 +170,11 @@ export function createDiscordMediaTools(runtime) {
     if (cmd === "transcrever") return { text: await transcribe(input) };
     if (cmd === "ler") return { text: await readImage(input) };
 
-    if (["sticker", "fsticker", "csticker"].includes(cmd)) {
+    if (["sticker", "fsticker", "csticker", "bsticker"].includes(cmd)) {
       const duration = resolveStickerArgs(args);
       if (duration.error) return { error: duration.error };
       if (!["image", "gif", "video", "sticker"].includes(input.type)) return { error: "figurinha só sai de imagem, gif ou vídeo" };
-      const mode = cmd === "fsticker" ? "contain" : cmd === "csticker" ? "crop" : "stretch";
+      const mode = cmd === "bsticker" ? `border-${duration.color || "000000"}` : cmd === "fsticker" ? "contain" : cmd === "csticker" ? "crop" : "stretch";
       const out = await processor.toSticker(input, mode, { maxDurationMs: duration.maxDurationMs, compression: duration.compression ?? null });
       // No Discord a figurinha vai no tamanho de emoji; `grande` manda o webp inteiro (pra salvar).
       if (!big) {

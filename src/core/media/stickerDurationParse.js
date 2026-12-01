@@ -62,14 +62,17 @@ export function parseCompressionLevel(raw) {
 }
 
 /**
- * Args de figurinha em qualquer ordem: duração ("27s") e compressão ("low|medium|high").
- * @returns {{ maxDurationMs?: number, compression?: "low"|"medium"|"high", error?: string, rest: string[] }}
+ * Args de figurinha em qualquer ordem: cor da borda ("preto", "#ff00aa"), duração ("27s") e
+ * compressão ("low|medium|high"). Tudo opcional.
+ * @returns {{ maxDurationMs?: number, compression?: "low"|"medium"|"high", color?: string, error?: string, rest: string[] }}
  */
 export function resolveStickerArgs(args = []) {
   const out = { rest: [] };
   for (const a of (args ?? []).map((x) => String(x ?? "").trim()).filter(Boolean)) {
     const level = parseCompressionLevel(a);
     if (level && !out.compression) { out.compression = level; continue; }
+    const color = parseStickerColor(a);
+    if (color && !out.color) { out.color = color; continue; }
     const ms = parseStickerDurationMs(a);
     if (out.maxDurationMs == null && ms !== null) { out.maxDurationMs = ms; continue; }
     out.rest.push(a);
@@ -79,4 +82,40 @@ export function resolveStickerArgs(args = []) {
     if (d.error) return { ...out, error: `${d.error} Compressão: low (mais qualidade), medium ou high (mais leve).` };
   }
   return out;
+}
+
+/** Cores por nome (pt/en) → hex sem "#". */
+const STICKER_COLOR_NAMES = {
+  preto: "000000", preta: "000000", black: "000000",
+  branco: "ffffff", branca: "ffffff", white: "ffffff",
+  vermelho: "e0201b", vermelha: "e0201b", red: "e0201b",
+  azul: "1e5bd8", blue: "1e5bd8", azulclaro: "5ab4ff", celeste: "5ab4ff",
+  azulescuro: "0d2a6b", marinho: "0d2a6b",
+  verde: "1fa34a", green: "1fa34a", verdeclaro: "7ddc6f", limao: "a6e22e",
+  amarelo: "ffd400", amarela: "ffd400", yellow: "ffd400",
+  laranja: "ff7a00", orange: "ff7a00",
+  rosa: "ff5fa2", pink: "ff5fa2", rosachoque: "ff1493", magenta: "ff00c8",
+  roxo: "7b2fd0", roxa: "7b2fd0", purple: "7b2fd0", lilas: "b48cf0", violeta: "8a2be2",
+  cinza: "808080", gray: "808080", grey: "808080", cinzaclaro: "c8c8c8", cinzaescuro: "3a3a3a",
+  marrom: "6b3e1e", brown: "6b3e1e", bege: "e8d3b0",
+  dourado: "d4af37", ouro: "d4af37", gold: "d4af37", prata: "c0c0c0", silver: "c0c0c0",
+  ciano: "00c8d8", cyan: "00c8d8", turquesa: "30d5c8", vinho: "6d0f2a", bordo: "6d0f2a"
+};
+
+/** "preto", "azul-claro", "#FF00AA", "ff00aa", "f0a" → "rrggbb" (ou null se não é cor). */
+export function parseStickerColor(raw) {
+  const t = String(raw ?? "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/^(cor|borda|color)[:=]/, "")
+    .replace(/[\s_-]+/g, "")
+    .trim();
+  if (!t) return null;
+  if (STICKER_COLOR_NAMES[t]) return STICKER_COLOR_NAMES[t];
+  const hex = t.replace(/^#/, "");
+  // Hex só com "#" ou com 6 dígitos — "27s"/"500" não podem virar cor.
+  if (/^[0-9a-f]{6}$/.test(hex) && (t.startsWith("#") || /[a-f]/.test(hex))) return hex;
+  if (/^#[0-9a-f]{3}$/.test(t)) return hex.split("").map((c) => c + c).join("");
+  return null;
 }

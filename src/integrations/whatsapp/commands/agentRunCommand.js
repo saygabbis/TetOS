@@ -11,6 +11,8 @@ const TARGET_MEDIA_COMMANDS = new Set([
   "ssticker",
   "sfsticker",
   "scsticker",
+  "bsticker",
+  "sbsticker",
   "stickerinserir",
   "toimg",
   "optimize",

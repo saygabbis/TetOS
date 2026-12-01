@@ -9,6 +9,8 @@ const MEDIA_COMMANDS = Object.freeze([
   "ssticker",
   "sfsticker",
   "scsticker",
+  "bsticker",
+  "sbsticker",
   "stickerinserir",
   "toimg",
   "optimize",

@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  copyFileSync,
   statSync,
   unlinkSync,
   writeFileSync
@@ -258,12 +259,12 @@ async function gifAnimatedToStickerSharp(inputPath, mode, outputDir, maxStickerB
     if (mode === "stretch") {
       return { width: edge, height: edge, fit: "fill" };
     }
-    if (mode === "contain") {
+    if (mode === "contain" || borderColorOf(mode)) {
       return {
         width: edge,
         height: edge,
         fit: "contain",
-        background: { r: 0, g: 0, b: 0, alpha: 0 }
+        background: borderColorOf(mode) ? borderRgba(mode) : { r: 0, g: 0, b: 0, alpha: 0 }
       };
     }
     return { width: edge, height: edge, fit: "cover", position: "centre" };
@@ -271,7 +272,7 @@ async function gifAnimatedToStickerSharp(inputPath, mode, outputDir, maxStickerB
 
   const basePipeline = () => {
     let p = sharp(inputPath, animatedInputOpts).ensureAlpha();
-    if (mode === "contain") {
+    if (mode === "contain" || borderColorOf(mode)) {
       p = p.trim({ threshold: 18, lineArt: false });
     }
     return p;
@@ -331,7 +332,7 @@ async function animatedGifToSticker(inputPath, mode, outputDir, maxStickerBytes,
 async function imageToSticker(inputPath, mode, outputDir, maxStickerBytes) {
   const output = outPath(outputDir, inputPath, `sticker-${mode}`, "webp");
   let img = sharp(inputPath).ensureAlpha();
-  if (mode === "contain") {
+  if (mode === "contain" || borderColorOf(mode)) {
     img = img.trim({ threshold: 18, lineArt: false });
   }
   const webpOpts = { quality: 82, effort: 2, lossless: false };
@@ -340,6 +341,11 @@ async function imageToSticker(inputPath, mode, outputDir, maxStickerBytes) {
   } else if (mode === "contain") {
     await img
       .resize(512, 512, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .webp(webpOpts)
+      .toFile(output);
+  } else if (borderColorOf(mode)) {
+    await img
+      .resize(512, 512, { fit: "contain", background: borderRgba(mode) })
       .webp(webpOpts)
       .toFile(output);
   } else {
@@ -353,6 +359,16 @@ async function imageToSticker(inputPath, mode, outputDir, maxStickerBytes) {
   return { kind: "image", path: output, sizeBytes };
 }
 
+/** "border-ff00aa" → "ff00aa" (figurinha inteira com borda dessa cor no lugar do transparente). */
+function borderColorOf(mode) {
+  const m = /^border-([0-9a-f]{6})$/i.exec(String(mode ?? ""));
+  return m ? m[1].toLowerCase() : null;
+}
+function borderRgba(mode) {
+  const hex = borderColorOf(mode) ?? "000000";
+  return { r: parseInt(hex.slice(0, 2), 16), g: parseInt(hex.slice(2, 4), 16), b: parseInt(hex.slice(4, 6), 16), alpha: 1 };
+}
+
 function buildVideoStickerVf(mode, fps, edge, durationSec) {
   const trim = buildVideoTrimPrefix(durationSec);
   const f = `${trim}fps=${fps}`;
@@ -361,6 +377,10 @@ function buildVideoStickerVf(mode, fps, edge, durationSec) {
   const up = edge < 512 ? ",scale=512:512:flags=bilinear" : "";
   if (mode === "stretch") {
     return `${f},scale=${edge}:${edge}:flags=lanczos${up},format=yuv420p`;
+  }
+  const border = borderColorOf(mode);
+  if (border) {
+    return `${f},scale=${edge}:${edge}:force_original_aspect_ratio=decrease,pad=${edge}:${edge}:(ow-iw)/2:(oh-ih)/2:color=0x${border}${up},format=yuv420p`;
   }
   if (mode === "contain") {
     /* RGBA antes do pad: senão YUV trata padding como preto opaco em muitos builds. */
@@ -484,7 +504,14 @@ async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDu
     }
   }
   if (bestIdx != null) {
-    renameSync(sizes.get(bestIdx).path, output);
+    const chosen = sizes.get(bestIdx).path;
+    try {
+      renameSync(chosen, output);
+    } catch {
+      // Windows às vezes segura o arquivo: copia e deixa o temporário pra trás.
+      copyFileSync(chosen, output);
+      try { unlinkSync(chosen); } catch { /* fica */ }
+    }
     return { kind: "image", path: output };
   }
   // Nada coube: figurinha acima do limite o zap não anima. Melhor avisar do que mandar travada.

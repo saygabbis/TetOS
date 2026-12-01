@@ -8,6 +8,8 @@ export const AGENT_MEDIA_COMMANDS = Object.freeze([
   "ssticker",
   "sfsticker",
   "scsticker",
+  "bsticker",
+  "sbsticker",
   "optimize",
   "removebg",
   "toimg",

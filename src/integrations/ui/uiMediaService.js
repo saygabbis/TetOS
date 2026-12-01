@@ -21,7 +21,7 @@ import { REMOVE_BG_MODEL_LABELS, resolveRemoveBgOptions } from "../../core/media
 /** Erro com mensagem pronta para a bolha da Teto na interface. */
 export class UiMediaError extends Error {}
 
-const UI_STICKER_COMMANDS = Object.freeze(["sticker", "fsticker", "csticker"]);
+const UI_STICKER_COMMANDS = Object.freeze(["sticker", "fsticker", "csticker", "bsticker"]);
 export const UI_MEDIA_COMMANDS = Object.freeze([
   ...UI_STICKER_COMMANDS,
   "optimize",
@@ -103,7 +103,7 @@ export class UiMediaService {
     if (UI_STICKER_COMMANDS.includes(cmd)) {
       const duration = resolveStickerArgs(args ?? []);
       if (duration.error) throw new UiMediaError(duration.error);
-      const mode = cmd === "fsticker" ? "contain" : cmd === "csticker" ? "crop" : "stretch";
+      const mode = cmd === "bsticker" ? `border-${duration.color || "000000"}` : cmd === "fsticker" ? "contain" : cmd === "csticker" ? "crop" : "stretch";
       const output = await processor.toSticker(media, mode, { maxDurationMs: duration.maxDurationMs, compression: duration.compression ?? null });
       return { attachments: [this.storeOutput(output, { sticker: true, animated: Boolean(output.isAnimated) })], notes };
     }
