@@ -144,6 +144,7 @@ function suppressNoisyLogs() {
   const noisyPatterns = [
     /Failed to decrypt message/i,
     /Bad MAC/i,
+    /MessageCounterError|Key used already or never filled/i,
     /Session error/i,
     /Closing open session/i,
     /SessionEntry \{/i,

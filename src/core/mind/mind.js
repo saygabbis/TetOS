@@ -17,7 +17,7 @@ const NOTICE_LEVELS = { tudo: "tudo", todos: "tudo", on: "tudo", ligar: "tudo", 
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-const NOISY_ERRORS = /ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|timeout|tempo esgotado|abort|stream errored|Bad MAC|decrypt|rate.?limit|429|50\d|Connection Closed|precondition|not-acceptable|Ollama error|MiniMax error|fetch failed|getaddrinfo|disallowed intents/i;
+const NOISY_ERRORS = /ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|timeout|tempo esgotado|abort|stream errored|Bad MAC|decrypt|MessageCounterError|Key used already|never filled|No matching sessions|SessionError|rate.?limit|429|50\d|Connection Closed|precondition|not-acceptable|Ollama error|MiniMax error|fetch failed|getaddrinfo|disallowed intents/i;
 
 /**
  * A mente da Teto: junta o que ela estudou, as lições que tirou de si mesma, a agenda (estudar / criar

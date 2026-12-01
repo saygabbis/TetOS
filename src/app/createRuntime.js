@@ -6,8 +6,9 @@ import { ContextBuilder } from "../core/memory/contextBuilder.js";
 import { SelectiveMemoryStore } from "../core/memory/selectiveMemory.js";
 import { GroupMemoryStore } from "../core/memory/GroupMemoryStore.js";
 import { EpisodicMemoryStore } from "../core/memory/EpisodicMemoryStore.js";
-import { OllamaClient } from "../core/brain/ollamaClient.js";
-import { OllamaKeyPool } from "../core/brain/ollamaKeyPool.js";
+// Ollama desativado (12/2026): a Teto usa só OpenAI/MiniMax. Deixado comentado caso volte.
+// import { OllamaClient } from "../core/brain/ollamaClient.js";
+// import { OllamaKeyPool } from "../core/brain/ollamaKeyPool.js";
 import { MiniMaxClient } from "../core/brain/minimaxClient.js";
 import { OpenAIClient } from "../core/brain/openaiClient.js";
 import { OpenAIUsageMeter } from "../core/brain/openaiUsage.js";
@@ -79,13 +80,14 @@ import { DailyReportGenerator } from "../core/learning/dailyReportGenerator.js";
 import { RelationshipCommitmentStore } from "../core/social/RelationshipCommitmentStore.js";
 import { repairProfileContamination } from "../core/channels/botIdentity.js";
 
-let ollamaKeyPool = null;
-/** Uma piscina só pra conversa, mente e visão: quando uma conta esgota, todas trocam juntas. */
-function sharedOllamaKeyPool() {
-  if (DEFAULTS.ollamaMode !== "cloud" || DEFAULTS.ollamaApiKeys.length < 2) return null;
-  ollamaKeyPool ??= new OllamaKeyPool({ keys: DEFAULTS.ollamaApiKeys, statePath: DEFAULTS.ollamaKeyStatePath });
-  return ollamaKeyPool;
-}
+// Ollama desativado — pra voltar, descomente isto, os imports lá em cima e os trechos marcados "Ollama".
+// let ollamaKeyPool = null;
+// /** Uma piscina só pra conversa, mente e visão: quando uma conta esgota, todas trocam juntas. */
+// function sharedOllamaKeyPool() {
+//   if (DEFAULTS.ollamaMode !== "cloud" || DEFAULTS.ollamaApiKeys.length < 2) return null;
+//   ollamaKeyPool ??= new OllamaKeyPool({ keys: DEFAULTS.ollamaApiKeys, statePath: DEFAULTS.ollamaKeyStatePath });
+//   return ollamaKeyPool;
+// }
 
 let openaiUsage = null;
 /** Um contador de gasto só pra tudo que usa a OpenAI (conversa, mente, visão, voz, imagem, busca). */
@@ -141,15 +143,17 @@ function createLlmClient({ model, temperature, numPredict, worker = false, timeo
       thinking: worker ? { type: "disabled" } : { type: "disabled" }
     });
   }
-  return new OllamaClient({
-    baseUrl: DEFAULTS.ollamaBaseUrl,
-    model: model ?? DEFAULTS.model,
-    apiKey: DEFAULTS.ollamaApiKey || undefined,
-    keyPool: sharedOllamaKeyPool(),
-    temperature,
-    numPredict,
-    timeoutMs
-  });
+  // Ollama desativado: qualquer outro provedor cai na OpenAI.
+  // return new OllamaClient({
+  //   baseUrl: DEFAULTS.ollamaBaseUrl,
+  //   model: model ?? DEFAULTS.model,
+  //   apiKey: DEFAULTS.ollamaApiKey || undefined,
+  //   keyPool: sharedOllamaKeyPool(),
+  //   temperature,
+  //   numPredict,
+  //   timeoutMs
+  // });
+  return createOpenAIClient({ model, temperature, numPredict, timeoutMs, kind: kind ?? (worker ? "worker" : "chat"), purpose });
 }
 
 export function createRuntime() {
@@ -165,11 +169,16 @@ export function createRuntime() {
         "TETOS_LLM_PROVIDER=minimax requer TETOS_MINIMAX_API_KEY. Crie uma chave em https://platform.minimax.io"
       );
     }
-  } else if (DEFAULTS.ollamaMode === "cloud" && !DEFAULTS.ollamaApiKey) {
-    throw new Error(
-      "TETOS_OLLAMA_MODE=cloud requer TETOS_OLLAMA_API_KEY (ou OLLAMA_API_KEY). Crie uma chave em https://ollama.com/settings/keys"
-    );
+  } else if (!DEFAULTS.openaiApiKey) {
+    // Ollama desativado: sem provedor conhecido, cai na OpenAI.
+    throw new Error("Sem provedor de LLM: defina TETOS_LLM_PROVIDER=openai e TETOS_OPENAI_API_KEY no .env");
   }
+  // Ollama desativado — checagem antiga:
+  // } else if (DEFAULTS.ollamaMode === "cloud" && !DEFAULTS.ollamaApiKey) {
+  //   throw new Error(
+  //     "TETOS_OLLAMA_MODE=cloud requer TETOS_OLLAMA_API_KEY (ou OLLAMA_API_KEY). Crie uma chave em https://ollama.com/settings/keys"
+  //   );
+  // }
 
   const shortTerm = new ShortTermMemory(DEFAULTS.maxShortTerm, {
     persistPath: DEFAULTS.shortTermPath
@@ -249,7 +258,9 @@ export function createRuntime() {
   const visualAnalyzer = new VisualAnalyzer();
   const semanticVisionAnalyzer = new SemanticVisionAnalyzer();
   const visionModel = DEFAULTS.visionModel || DEFAULTS.model;
-  const useOpenAIVision = DEFAULTS.visionProvider === "openai" && Boolean(DEFAULTS.openaiApiKey);
+  // Ollama desativado: a visão sempre usa a OpenAI.
+  // const useOpenAIVision = DEFAULTS.visionProvider === "openai" && Boolean(DEFAULTS.openaiApiKey);
+  const useOpenAIVision = true;
   const ollamaVisionAnalyzer = new OllamaVisionAnalyzer({
     client: useOpenAIVision
       ? createOpenAIClient({
@@ -260,15 +271,17 @@ export function createRuntime() {
           timeoutMs: DEFAULTS.visionTimeoutMs,
           purpose: "visão"
         })
-      : new OllamaClient({
-      baseUrl: DEFAULTS.ollamaBaseUrl,
-      model: visionModel,
-      apiKey: DEFAULTS.ollamaApiKey || undefined,
-      keyPool: sharedOllamaKeyPool(),
-      temperature: DEFAULTS.ollamaTemperature,
-      numPredict: 120,
-      timeoutMs: DEFAULTS.visionTimeoutMs
-    }),
+      : null,
+    // Ollama desativado — cliente de visão antigo:
+    // : new OllamaClient({
+    //   baseUrl: DEFAULTS.ollamaBaseUrl,
+    //   model: visionModel,
+    //   apiKey: DEFAULTS.ollamaApiKey || undefined,
+    //   keyPool: sharedOllamaKeyPool(),
+    //   temperature: DEFAULTS.ollamaTemperature,
+    //   numPredict: 120,
+    //   timeoutMs: DEFAULTS.visionTimeoutMs
+    // }),
     enabled:
       DEFAULTS.visionAdapter === "ollama" &&
       DEFAULTS.visionEnabled &&
