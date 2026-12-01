@@ -4,7 +4,7 @@ import sharp from "sharp";
 import { MediaProcessor } from "../../core/media/mediaProcessor.js";
 import { UrlDownloadService } from "../../core/media/urlDownloadService.js";
 import { convertMedia, normalizeConvertFormat } from "../../core/media/mediaConverter.js";
-import { resolveStickerDurationArg } from "../../core/media/stickerDurationParse.js";
+import { resolveStickerArgs } from "../../core/media/stickerDurationParse.js";
 import { resolveRemoveBgOptions } from "../../core/media/removeBgOptionsParse.js";
 import { parseUrlDownloadArgs } from "../whatsapp/commands/urlDownloadArgsParse.js";
 import { isUrlMediaCommand, toUrlCommand } from "../whatsapp/commands/mediaCommandParser.js";
@@ -171,11 +171,11 @@ export function createDiscordMediaTools(runtime) {
     if (cmd === "ler") return { text: await readImage(input) };
 
     if (["sticker", "fsticker", "csticker"].includes(cmd)) {
-      const duration = resolveStickerDurationArg(args[0]);
+      const duration = resolveStickerArgs(args);
       if (duration.error) return { error: duration.error };
       if (!["image", "gif", "video", "sticker"].includes(input.type)) return { error: "figurinha só sai de imagem, gif ou vídeo" };
       const mode = cmd === "fsticker" ? "contain" : cmd === "csticker" ? "crop" : "stretch";
-      const out = await processor.toSticker(input, mode, { maxDurationMs: duration.maxDurationMs });
+      const out = await processor.toSticker(input, mode, { maxDurationMs: duration.maxDurationMs, compression: duration.compression ?? null });
       // No Discord a figurinha vai no tamanho de emoji; `grande` manda o webp inteiro (pra salvar).
       if (!big) {
         const small = await emojiSizedImage(out.path, emojiDir);

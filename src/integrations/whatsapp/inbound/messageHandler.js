@@ -26,6 +26,7 @@ import { parseTetosCommand, resolveTetosMessage, formatTetosUsage, isQuotedTetos
 import { parseWhatsAppCommand as parseMediaCommand } from "../commands/mediaCommandParser.js";
 import { buildWhatsappIdentitySnapshot } from "../connection/whatsappIdentityContract.js";
 import { MediaCommandService } from "../commands/mediaCommandService.js";
+import { looksLikeCancelRequest } from "../../../core/media/jobCancel.js";
 import { tryAutoSaveIncomingSticker, isForwardedMessage, logRepertoireVision, findRepertoireEntryByMessageId, removeStickerFromRepertoire, isBuiltinRepertoireKey } from "../media/stickerRepertoire.js";
 import { canonicalSessionId, canonicalUserId, isOwnerContact, resolveOwnerActorId } from "../../../core/channels/userActivity.js";
 import { buildIdentityIndex, cleanDisplayName, extractLocalPart, isLikelyPhoneNumber, normalizeIncomingMentions, recordWaIdentity } from "../../../core/channels/waIdentity.js";
@@ -1157,6 +1158,22 @@ export function registerMessageHandler({ socket, runtime, role = "full" }) {
           await safeSendMessage(remoteJid, { text: reply });
           finalizeDecisionTrace(runtime, decisionTrace, { output: RESPONSE_OUTPUTS.COMMAND });
           continue;
+        }
+
+        // ".cancelar" / "cancela" / "para": para DE VERDADE o comando de mídia do chat (antes ela só
+        // dizia "cancelei" e a figurinha chegava mesmo assim).
+        if (!isFromMe && type !== "append" && !mainObserveOnly && looksLikeCancelRequest(text)) {
+          const explicit = String(text ?? "").trim().startsWith(commandPrefix);
+          const hadInsert = mediaCommandService.pendingStickerInserts?.delete?.(remoteJid) ?? false;
+          const { had, killed } = mediaCommandService.cancelJobs(remoteJid);
+          if (had || hadInsert || explicit) {
+            console.log(`${waLogPrefix} cancelar em ${remoteJid}: ${had || hadInsert ? `parei (${killed} processo(s))` : "nada rodando"}`);
+            await safeSendMessage(remoteJid, {
+              text: had || hadInsert ? "parei ✋ não vou mandar" : "não tem nada rodando agora 🤔"
+            });
+            finalizeDecisionTrace(runtime, decisionTrace, { output: RESPONSE_OUTPUTS.COMMAND });
+            continue;
+          }
         }
 
         // .stickerinserir esperando o áudio (reply na mensagem dela).

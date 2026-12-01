@@ -48,3 +48,35 @@ export function resolveStickerDurationArg(raw) {
   }
   return { maxDurationMs: parsed };
 }
+
+const COMPRESSION_ALIASES = {
+  low: "low", baixa: "low", baixo: "low", leve: "low", pouca: "low", hq: "low",
+  medium: "medium", media: "medium", "média": "medium", medio: "medium", "médio": "medium", normal: "medium", auto: "medium",
+  high: "high", alta: "high", alto: "high", forte: "high", muita: "high", max: "high"
+};
+
+/** Nível de compressão: low = menos compressão (mais fps/visual), high = bem leve. */
+export function parseCompressionLevel(raw) {
+  const k = String(raw ?? "").toLowerCase().replace(/^(comp|compressao|compressão|c)[:=]/, "").trim();
+  return COMPRESSION_ALIASES[k] ?? null;
+}
+
+/**
+ * Args de figurinha em qualquer ordem: duração ("27s") e compressão ("low|medium|high").
+ * @returns {{ maxDurationMs?: number, compression?: "low"|"medium"|"high", error?: string, rest: string[] }}
+ */
+export function resolveStickerArgs(args = []) {
+  const out = { rest: [] };
+  for (const a of (args ?? []).map((x) => String(x ?? "").trim()).filter(Boolean)) {
+    const level = parseCompressionLevel(a);
+    if (level && !out.compression) { out.compression = level; continue; }
+    const ms = parseStickerDurationMs(a);
+    if (out.maxDurationMs == null && ms !== null) { out.maxDurationMs = ms; continue; }
+    out.rest.push(a);
+  }
+  if (out.rest.length && out.maxDurationMs == null) {
+    const d = resolveStickerDurationArg(out.rest[0]);
+    if (d.error) return { ...out, error: `${d.error} Compressão: low (mais qualidade), medium ou high (mais leve).` };
+  }
+  return out;
+}

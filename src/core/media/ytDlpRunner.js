@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { isAbsolute, join, resolve, dirname } from "node:path";
 import { createRequire } from "node:module";
+import { registerJobProcess } from "./jobCancel.js";
 
 const require = createRequire(import.meta.url);
 
@@ -152,6 +153,8 @@ export function runYtDlp(
     });
     let stderr = "";
     let stdout = "";
+    const unregisterJob = registerJobProcess(() => child.kill("SIGKILL"));
+    child.on("close", unregisterJob);
     const timer =
       timeoutMs > 0
         ? setTimeout(() => {

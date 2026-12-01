@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import sharp from "sharp";
+import { isJobCancelled, registerJobProcess } from "./jobCancel.js";
 import { STICKER_DURATION_MAX_MS } from "./stickerDurationParse.js";
 
 /** Duração padrão (sem tempo no comando). Com tempo (ex.: 14s) vai até o máximo das figurinhas. */
@@ -19,6 +20,10 @@ const FFMPEG_TIMEOUT_MS = 180_000;
 /** Roda o ffmpeg sem travar o processo. `input` (Buffer) vai pelo stdin. */
 export function runFfmpegAsync(args, { input = null, timeoutMs = FFMPEG_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
+    if (isJobCancelled()) {
+      resolve({ ok: false, stderr: "cancelado" });
+      return;
+    }
     const base = ["-y", "-hide_banner", ...(input ? [] : ["-nostdin"])];
     let child;
     try {
@@ -28,6 +33,8 @@ export function runFfmpegAsync(args, { input = null, timeoutMs = FFMPEG_TIMEOUT_
       return;
     }
     let stderr = "";
+    const unregister = registerJobProcess(() => child.kill("SIGKILL"));
+    child.on("close", unregister);
     child.stderr.on("data", (d) => {
       if (stderr.length < 2_000_000) stderr += d;
     });

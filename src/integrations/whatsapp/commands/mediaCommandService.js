@@ -5,7 +5,8 @@ import { persistMedia } from "../media/mediaStore.js";
 import { resolveCommandTarget } from "./commandTargetResolver.js";
 import { findMediaOnDisk } from "./agentMediaResolver.js";
 import { isAnimatedRemoveBgTarget } from "../../../core/media/mediaProcessor.js";
-import { resolveStickerDurationArg } from "../../../core/media/stickerDurationParse.js";
+import { resolveStickerArgs } from "../../../core/media/stickerDurationParse.js";
+import { cancelChatJobs, currentGen, isJobCancelled, runCancellableJob } from "../../../core/media/jobCancel.js";
 import {
   REMOVE_BG_MODEL_LABELS,
   resolveRemoveBgOptions
@@ -103,7 +104,25 @@ export class MediaCommandService {
     this.commandQueue = commandQueue;
     this.mediaHistoryStore = mediaHistoryStore;
     this.mediaProcessor = mediaProcessor;
-    this._rawSend = safeSendMessage;
+    // Job cancelado (".cancelar") não manda mais nada: nem o resultado, nem o "falhou".
+    this._rawSend = (jid, payload) => (isJobCancelled() ? Promise.resolve(null) : safeSendMessage(jid, payload));
+    this._activeLooseJobs = new Map();
+    for (const name of ["handleUrlCommand", "handleGenerateImage", "runUrlDownloadCommand"]) {
+      const orig = this[name]?.bind(this);
+      if (!orig) continue;
+      this[name] = (opts = {}) => {
+        const jid = String(opts?.remoteJid ?? "unknown");
+        this._activeLooseJobs.set(jid, (this._activeLooseJobs.get(jid) ?? 0) + 1);
+        const done = () => {
+          const n = (this._activeLooseJobs.get(jid) ?? 1) - 1;
+          if (n > 0) this._activeLooseJobs.set(jid, n);
+          else this._activeLooseJobs.delete(jid);
+        };
+        const p = runCancellableJob(jid, currentGen(jid), () => orig(opts));
+        Promise.resolve(p).then(done, done);
+        return p;
+      };
+    }
     /**
      * Contexto POR comando (qual mensagem responder). Antes era um campo único na instância, e dois
      * comandos rodando juntos trocavam o reply um do outro; agora cada um carrega o seu.
@@ -154,6 +173,19 @@ export class MediaCommandService {
     const indexed = this.chatMessageIndex?.get?.(remoteJid, quoteKey.id) ?? null;
     const full = applyQuotedContextToPayload(payload, quoteKey, indexed);
     return this._rawSend(remoteJid, full);
+  }
+
+  /** Tem comando de mídia rodando ou na fila nesse chat? */
+  hasActiveJobs(remoteJid) {
+    const jid = String(remoteJid ?? "unknown");
+    return (this.commandQueue?.pending?.(jid) ?? 0) > 0 || (this._activeLooseJobs?.get(jid) ?? 0) > 0;
+  }
+
+  /** ".cancelar": para o que está rodando e esvazia a fila do chat. */
+  cancelJobs(remoteJid) {
+    const had = this.hasActiveJobs(remoteJid);
+    const killed = cancelChatJobs(remoteJid);
+    return { had, killed };
   }
 
   async sendWithActiveQuote(remoteJid, payload) {
@@ -366,7 +398,7 @@ export class MediaCommandService {
     }
     const stickerCommands = ["sticker", "fsticker", "csticker"];
     if (stickerCommands.includes(parsedCommand.command)) {
-      const durationResolved = resolveStickerDurationArg(parsedCommand.args?.[0]);
+      const durationResolved = resolveStickerArgs(parsedCommand.args ?? []);
       if (durationResolved.error) {
         await this.safeSendMessage(remoteJid, { text: durationResolved.error });
         return true;
@@ -379,7 +411,8 @@ export class MediaCommandService {
             ? "crop"
             : "stretch";
       const output = await this.mediaProcessor.toSticker(resolved.media, mode, {
-        maxDurationMs: durationResolved.maxDurationMs
+        maxDurationMs: durationResolved.maxDurationMs,
+        compression: durationResolved.compression ?? null
       });
       await this.sendPresence("paused", remoteJid);
       return output;
@@ -479,8 +512,7 @@ export class MediaCommandService {
         return true;
       }
     }
-    const durArg = args.find((a) => !AUDIO_ID_ARG_RE.test(String(a)));
-    const durationResolved = resolveStickerDurationArg(durArg);
+    const durationResolved = resolveStickerArgs(args.filter((a) => !AUDIO_ID_ARG_RE.test(String(a))));
     if (durationResolved.error) {
       await this.safeSendMessage(remoteJid, { text: durationResolved.error });
       return true;
@@ -495,6 +527,7 @@ export class MediaCommandService {
     await this.sendPresence("composing", remoteJid);
     const output = await this.mediaProcessor.toSoundSticker(resolved.media, SOUND_STICKER_MODES[parsedCommand.command], {
       maxDurationMs: durationResolved.maxDurationMs,
+      compression: durationResolved.compression ?? null,
       audioPath
     });
     await this.sendPresence("paused", remoteJid);
@@ -507,7 +540,7 @@ export class MediaCommandService {
       await this.safeSendMessage(remoteJid, { text: "responde uma figurinha com .stickerinserir 🙏" });
       return true;
     }
-    const durationResolved = resolveStickerDurationArg(ctx.args?.[0]);
+    const durationResolved = resolveStickerArgs(ctx.args ?? []);
     if (durationResolved.error) {
       await this.safeSendMessage(remoteJid, { text: durationResolved.error });
       return true;
@@ -522,6 +555,7 @@ export class MediaCommandService {
       userId: ctx.userId ?? null,
       promptId: sent?.key?.id ?? null,
       maxDurationMs: durationResolved.maxDurationMs,
+      compression: durationResolved.compression ?? null,
       expiresAt: Date.now() + STICKER_INSERT_TTL_MS
     });
     return true;
@@ -568,7 +602,8 @@ export class MediaCommandService {
         await this.sendPresence("composing", remoteJid);
         const output = await this.mediaProcessor.toSoundSticker(pending.media, "stretch", {
           audioPath,
-          maxDurationMs: pending.maxDurationMs
+          maxDurationMs: pending.maxDurationMs,
+          compression: pending.compression ?? null
         });
         await this.sendPresence("paused", remoteJid);
         if (output.noAudio) {

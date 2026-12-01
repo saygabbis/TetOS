@@ -15,7 +15,7 @@ import {
   saveStickerToRepertoireWithVision
 } from "../whatsapp/media/stickerRepertoire.js";
 import { parseUrlDownloadArgs } from "../whatsapp/commands/urlDownloadArgsParse.js";
-import { resolveStickerDurationArg } from "../../core/media/stickerDurationParse.js";
+import { resolveStickerArgs } from "../../core/media/stickerDurationParse.js";
 import { REMOVE_BG_MODEL_LABELS, resolveRemoveBgOptions } from "../../core/media/removeBgOptionsParse.js";
 
 /** Erro com mensagem pronta para a bolha da Teto na interface. */
@@ -101,10 +101,10 @@ export class UiMediaService {
     const notes = [];
 
     if (UI_STICKER_COMMANDS.includes(cmd)) {
-      const duration = resolveStickerDurationArg(args?.[0]);
+      const duration = resolveStickerArgs(args ?? []);
       if (duration.error) throw new UiMediaError(duration.error);
       const mode = cmd === "fsticker" ? "contain" : cmd === "csticker" ? "crop" : "stretch";
-      const output = await processor.toSticker(media, mode, { maxDurationMs: duration.maxDurationMs });
+      const output = await processor.toSticker(media, mode, { maxDurationMs: duration.maxDurationMs, compression: duration.compression ?? null });
       return { attachments: [this.storeOutput(output, { sticker: true, animated: Boolean(output.isAnimated) })], notes };
     }
 

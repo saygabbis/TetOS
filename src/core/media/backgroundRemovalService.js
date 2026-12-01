@@ -16,6 +16,7 @@ import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import { normalizeRemoveBgModel, parseHexColor } from "./removeBgOptionsParse.js";
 import { removeBgKeyPool } from "./removeBgKeyPool.js";
 import { readFileHead } from "./fileHead.js";
+import { registerJobProcess } from "./jobCancel.js";
 
 const REMOVE_BG_WORKER = join(dirname(fileURLToPath(import.meta.url)), "removeBgWorker.mjs");
 
@@ -63,6 +64,8 @@ function runRemoveBgWorker(inputPath, outputPath, imglyModel) {
       windowsHide: true
     });
     let output = "";
+    const unregisterJob = registerJobProcess(() => child.kill("SIGKILL"));
+    child.on("close", unregisterJob);
     const collect = (chunk) => {
       if (output.length < 8192) output += chunk;
     };

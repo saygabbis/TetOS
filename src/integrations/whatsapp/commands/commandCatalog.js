@@ -35,13 +35,13 @@ export const COMMANDS = Object.freeze([
   { name: "teto-desativar", aliases: ["desativar", "teto-off", "desligar", "teto-grupo-desativar", "grupo-desativar", "desativar-grupo"], category: "ativar", desc: "me desliga aqui (PV ou grupo, onde mandar)" },
 
   // Figurinhas
-  { name: "sticker", aliases: ["s", "fig", "figu", "figurinha", "stiker", "stick", "f"], category: "figurinhas", usage: "[10s]", desc: "foto/vídeo/GIF vira figurinha (estica pra caber)", details: ["responda a mídia ou mande na legenda", "vídeo: .sticker 5s corta nos 5 primeiros segundos"], examples: ["sticker", "sticker 5s"] },
-  { name: "fsticker", aliases: ["ffig", "ffigurinha", "fstiker", "fs", "figinteira"], category: "figurinhas", usage: "[10s]", desc: "figurinha sem cortar nada (com borda)" },
-  { name: "csticker", aliases: ["cfig", "cfigurinha", "cstiker", "cs", "figcorte"], category: "figurinhas", usage: "[10s]", desc: "figurinha recortando o centro (quadrada)" },
-  { name: "ssticker", aliases: ["sfig", "figsom", "figcomsom", "stickersom", "sstiker", "ss"], category: "figurinhas", usage: "[tempo]", desc: "🔊 figurinha COM SOM a partir de vídeo com áudio (estica)", details: ["igual o .sticker, mas leva o áudio do vídeo", "sem tempo faz 10s; com tempo (14s, 5000ms) faz o que pedir, até 30s", "quem ainda não tem o recurso no zap vê sem som"], examples: ["ssticker", "ssticker 14s", "ssticker 5000ms"] },
-  { name: "sfsticker", aliases: ["sffig", "sfs", "sfstiker", "figinteirasom"], category: "figurinhas", usage: "[tempo]", desc: "🔊 figurinha com som, sem cortar nada" },
-  { name: "scsticker", aliases: ["scfig", "scs", "scstiker", "figcortesom"], category: "figurinhas", usage: "[tempo]", desc: "🔊 figurinha com som, recortando o centro" },
-  { name: "stickerinserir", aliases: ["inserirsom", "stickersominserir", "colocarsom", "figinserir", "addsom"], category: "figurinhas", usage: "[tempo]", desc: "🔊 põe um áudio numa figurinha que já existe", details: ["responda a figurinha com .stickerinserir", "eu peço o áudio: manda um áudio respondendo a minha mensagem", "serve áudio, vídeo ou arquivo de som (10s, ou o tempo que pôr, até 30s)"], examples: ["stickerinserir", "stickerinserir 14s"] },
+  { name: "sticker", aliases: ["s", "fig", "figu", "figurinha", "stiker", "stick", "f"], category: "figurinhas", usage: "[10s] [low|medium|high]", desc: "foto/vídeo/GIF vira figurinha (estica pra caber)", details: ["responda a mídia ou mande na legenda", "vídeo: .sticker 5s corta nos 5 primeiros segundos"], examples: ["sticker", "sticker 5s"] },
+  { name: "fsticker", aliases: ["ffig", "ffigurinha", "fstiker", "fs", "figinteira"], category: "figurinhas", usage: "[10s] [low|medium|high]", desc: "figurinha sem cortar nada (com borda)" },
+  { name: "csticker", aliases: ["cfig", "cfigurinha", "cstiker", "cs", "figcorte"], category: "figurinhas", usage: "[10s] [low|medium|high]", desc: "figurinha recortando o centro (quadrada)" },
+  { name: "ssticker", aliases: ["sfig", "figsom", "figcomsom", "stickersom", "sstiker", "ss"], category: "figurinhas", usage: "[tempo] [low|medium|high]", desc: "🔊 figurinha COM SOM a partir de vídeo com áudio (estica)", details: ["igual o .sticker, mas leva o áudio do vídeo", "sem tempo faz 10s; com tempo (14s, 5000ms) faz o que pedir, até 30s", "quem ainda não tem o recurso no zap vê sem som"], examples: ["ssticker", "ssticker 14s", "ssticker 5000ms"] },
+  { name: "sfsticker", aliases: ["sffig", "sfs", "sfstiker", "figinteirasom"], category: "figurinhas", usage: "[tempo] [low|medium|high]", desc: "🔊 figurinha com som, sem cortar nada" },
+  { name: "scsticker", aliases: ["scfig", "scs", "scstiker", "figcortesom"], category: "figurinhas", usage: "[tempo] [low|medium|high]", desc: "🔊 figurinha com som, recortando o centro" },
+  { name: "stickerinserir", aliases: ["inserirsom", "stickersominserir", "colocarsom", "figinserir", "addsom"], category: "figurinhas", usage: "[tempo] [low|medium|high]", desc: "🔊 põe um áudio numa figurinha que já existe", details: ["responda a figurinha com .stickerinserir", "eu peço o áudio: manda um áudio respondendo a minha mensagem", "serve áudio, vídeo ou arquivo de som (10s, ou o tempo que pôr, até 30s)"], examples: ["stickerinserir", "stickerinserir 14s"] },
   { name: "toimg", aliases: ["img", "toimage", "paraimg", "figparaimg", "desfig"], category: "figurinhas", desc: "figurinha vira imagem (ou vídeo se for animada; com som vira sempre MP4 com áudio)" },
   { name: "optimize", aliases: ["otimizar", "optimizar", "opt", "figleve"], category: "figurinhas", desc: "deixa a figurinha mais leve" },
   { name: "removebg", aliases: ["rmbg", "remove-bg", "semfundo", "tirarfundo", "nobg"], category: "figurinhas", usage: "[cor] [leve|media|forte]", desc: "tira o fundo da imagem/figurinha", examples: ["removebg", "removebg verde", "removebg forte"] },
@@ -139,6 +139,7 @@ export const COMMANDS = Object.freeze([
   { name: "desvincular", aliases: ["unlink"], category: "utilidades", desc: "desliga o Discord vinculado", scope: "pv", hidden: true },
 
   // Diversão
+  { name: "cancelar", aliases: ["cancela", "parar", "stop"], category: "utilidades", usage: "", desc: "para o comando de mídia que tá rodando (figurinha, download…) e não manda nada", examples: ["cancelar"] },
   { name: "dado", aliases: ["rolar", "roll", "d20", "dados"], category: "diversao", usage: "[NdM]", desc: "rola dado (padrão 1d6; ex.: 2d20)", examples: ["dado", "dado 3d6", "dado d20"] },
   { name: "moeda", aliases: ["caraoucoroa", "coin", "flip"], category: "diversao", desc: "cara ou coroa" },
   { name: "escolher", aliases: ["escolhe", "decide", "choose", "qual"], category: "diversao", usage: "a, b, c", desc: "escolho uma das opções pra você", examples: ["escolher pizza, hambúrguer, sushi"] },

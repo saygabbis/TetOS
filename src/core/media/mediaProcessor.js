@@ -1,3 +1,4 @@
+import { isJobCancelled, registerJobProcess } from "./jobCancel.js";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -38,7 +39,10 @@ ffmpeg.setFfmpegPath(ffmpegInstaller.path);
 const WHATSAPP_ANIMATED_STICKER_DEFAULT_MS = 5000;
 const WHATSAPP_ANIMATED_STICKER_MAX_BYTES = 500 * 1024;
 
-function animatedStickerBudget(maxStickerBytes) {
+function animatedStickerBudget(maxStickerBytes, compression = null) {
+  // low = menos compressão: deixa chegar perto de 1MB (acima disso o zap não anima).
+  if (compression === "low") return Math.max(maxStickerBytes, 900 * 1024);
+  if (compression === "high") return Math.min(maxStickerBytes, 300 * 1024);
   return Math.min(maxStickerBytes, WHATSAPP_ANIMATED_STICKER_MAX_BYTES);
 }
 
@@ -157,9 +161,20 @@ async function reuseDerivedStickerIfFresh(
 
 function runFfmpeg(command) {
   return new Promise((resolve, reject) => {
+    if (isJobCancelled()) {
+      reject(new Error("cancelado"));
+      return;
+    }
+    const unregister = registerJobProcess(() => command.kill("SIGKILL"));
     command
-      .on("end", resolve)
-      .on("error", reject)
+      .on("end", (...a) => {
+        unregister();
+        resolve(...a);
+      })
+      .on("error", (e) => {
+        unregister();
+        reject(e);
+      })
       .run();
   });
 }
@@ -285,14 +300,15 @@ async function gifAnimatedToStickerSharp(inputPath, mode, outputDir, maxStickerB
   return null;
 }
 
-async function animatedGifToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs) {
+async function animatedGifToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs, compression = null) {
   try {
     const ffmpegResult = await videoToSticker(
       inputPath,
       mode,
       outputDir,
       maxStickerBytes,
-      maxDurationMs
+      maxDurationMs,
+      compression
     );
     if (ffmpegResult?.path && stickerOutputSize(ffmpegResult.path) > 0) {
       return ffmpegResult;
@@ -337,14 +353,17 @@ async function imageToSticker(inputPath, mode, outputDir, maxStickerBytes) {
 function buildVideoStickerVf(mode, fps, edge, durationSec) {
   const trim = buildVideoTrimPrefix(durationSec);
   const f = `${trim}fps=${fps}`;
+  // O zap SÓ exibe figurinha 512x512 ("não é possível exibir os dados da figurinha" com 320).
+  // Pra pesar menos, reduz o detalhe (edge menor) e volta pra 512 no fim — o arquivo continua leve.
+  const up = edge < 512 ? ",scale=512:512:flags=bilinear" : "";
   if (mode === "stretch") {
-    return `${f},scale=${edge}:${edge}:flags=lanczos,format=yuv420p`;
+    return `${f},scale=${edge}:${edge}:flags=lanczos${up},format=yuv420p`;
   }
   if (mode === "contain") {
     /* RGBA antes do pad: senão YUV trata padding como preto opaco em muitos builds. */
-    return `${f},format=rgba,scale=${edge}:${edge}:force_original_aspect_ratio=decrease,pad=${edge}:${edge}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`;
+    return `${f},format=rgba,scale=${edge}:${edge}:force_original_aspect_ratio=decrease,pad=${edge}:${edge}:(ow-iw)/2:(oh-ih)/2:color=0x00000000${up}`;
   }
-  return `${f},scale=${edge}:${edge}:force_original_aspect_ratio=increase,crop=${edge}:${edge},format=yuv420p`;
+  return `${f},scale=${edge}:${edge}:force_original_aspect_ratio=increase,crop=${edge}:${edge}${up},format=yuv420p`;
 }
 
 async function runVideoStickerEncode(inputPath, output, { mode, edge, fps, quality, durationSec }) {
@@ -376,9 +395,9 @@ async function runVideoStickerEncode(inputPath, output, { mode, edge, fps, quali
 /**
  * Vídeo/GIF → figurinha animada: ffmpeg libwebp direto, para no primeiro encode no budget.
  */
-async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs) {
+async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs, compression = null) {
   const output = outPath(outputDir, inputPath, `sticker-${mode}`, "webp");
-  const budgetBytes = animatedStickerBudget(maxStickerBytes);
+  const budgetBytes = animatedStickerBudget(maxStickerBytes, compression);
   const durationMs = resolveAnimatedDurationMs(maxDurationMs);
   const durationSec = durationMs / 1000;
 
@@ -394,13 +413,30 @@ async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDu
     { edge: 256, fps: 5, quality: 16 },
     { edge: 224, fps: 4, quality: 10 }
   ];
-  const skip = durationSec > 20 ? 3 : durationSec > 12 ? 2 : durationSec > 7 ? 1 : 0;
-  const ffmpegPresets = allPresets.slice(skip);
+  // low: segura o fps e baixa primeiro qualidade/tamanho (movimento liso, visual um pouco mais mole).
+  const lowPresets = [
+    { edge: 512, fps: 16, quality: 72 },
+    { edge: 512, fps: 15, quality: 55 },
+    { edge: 448, fps: 15, quality: 45 },
+    { edge: 384, fps: 14, quality: 40 },
+    { edge: 352, fps: 12, quality: 34 },
+    { edge: 320, fps: 10, quality: 28 },
+    { edge: 288, fps: 8, quality: 22 },
+    { edge: 256, fps: 6, quality: 14 }
+  ];
+  const autoSkip = durationSec > 20 ? 3 : durationSec > 12 ? 2 : durationSec > 7 ? 1 : 0;
+  const ffmpegPresets =
+    compression === "low"
+      ? lowPresets
+      : compression === "high"
+        ? allPresets.slice(Math.min(allPresets.length - 2, autoSkip + 2))
+        : allPresets.slice(autoSkip);
 
   let bestPath = null;
   let bestSize = Number.POSITIVE_INFINITY;
 
   for (const preset of ffmpegPresets) {
+    if (isJobCancelled()) throw new Error("cancelado");
     try {
       await runVideoStickerEncode(inputPath, output, {
         mode,
@@ -408,6 +444,7 @@ async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDu
         ...preset
       });
     } catch {
+      if (isJobCancelled()) throw new Error("cancelado");
       continue;
     }
     const size = stickerOutputSize(output);
@@ -1028,12 +1065,13 @@ export class MediaProcessor {
     this.removeBgModel = ["small", "medium", "large"].includes(removeBgModel) ? removeBgModel : "small";
   }
 
-  async toSticker(input, mode = "stretch", { maxDurationMs } = {}) {
+  async toSticker(input, mode = "stretch", { maxDurationMs, compression = null } = {}) {
     if (!input?.path || !input?.type) throw new Error("invalid media input");
     if (!existsSync(input.path)) throw new Error("arquivo de midia nao encontrado");
     const animatedDurationMs = resolveAnimatedDurationMs(maxDurationMs);
+    const level = compression === "medium" ? null : compression;
 
-    const cached = await reuseDerivedStickerIfFresh(
+    const cached = level ? null : await reuseDerivedStickerIfFresh(
       input.path,
       mode,
       this.outputDir,
@@ -1057,7 +1095,8 @@ export class MediaProcessor {
           mode,
           this.outputDir,
           this.maxStickerBytes,
-          animatedDurationMs
+          animatedDurationMs,
+          level
         );
       } else {
         result = await imageToSticker(input.path, mode, this.outputDir, this.maxStickerBytes);
@@ -1069,7 +1108,8 @@ export class MediaProcessor {
           mode,
           this.outputDir,
           this.maxStickerBytes,
-          animatedDurationMs
+          animatedDurationMs,
+          level
         );
       } else {
         result = await videoToSticker(
@@ -1077,7 +1117,8 @@ export class MediaProcessor {
           mode,
           this.outputDir,
           this.maxStickerBytes,
-          animatedDurationMs
+          animatedDurationMs,
+          level
         );
       }
     } else {
@@ -1087,7 +1128,7 @@ export class MediaProcessor {
     if (!result?.path || stickerOutputSize(result.path) === 0) {
       throw new Error("falha ao gerar figurinha");
     }
-    return this.autoOptimizeIfNeeded(result);
+    return level ? result : this.autoOptimizeIfNeeded(result);
   }
 
   /**
@@ -1095,7 +1136,7 @@ export class MediaProcessor {
    * Retorna { kind: "soundSticker", path, audioPath, seconds } — ou a figurinha comum com
    * `noAudio: true` quando não tem som pra pôr.
    */
-  async toSoundSticker(input, mode = "stretch", { maxDurationMs, audioPath = null } = {}) {
+  async toSoundSticker(input, mode = "stretch", { maxDurationMs, audioPath = null, compression = null } = {}) {
     // Sem tempo no comando: 10s. Com tempo (".scsticker 14s"): o que pediu, até o máximo das figurinhas.
     const capMs = Math.min(Number(maxDurationMs) || SOUND_STICKER_MAX_SECONDS * 1000, SOUND_STICKER_HARD_MAX_SECONDS * 1000);
     const audioSrc = audioPath ?? input?.soundAudioPath ?? input?.path;
@@ -1104,7 +1145,7 @@ export class MediaProcessor {
     let sticker =
       input.type === "sticker" && audioPath
         ? { kind: "sticker", path: input.path }
-        : await this.toSticker(input, mode, { maxDurationMs: audio ? Math.max(1000, Math.round(audio.seconds * 1000)) : capMs });
+        : await this.toSticker(input, mode, { maxDurationMs: audio ? Math.max(1000, Math.round(audio.seconds * 1000)) : capMs, compression });
     if (!audio) return { ...sticker, noAudio: true };
     const animated = await probeStickerIsAnimated(sticker.path, { isAnimatedHint: input.isAnimated });
     if (!animated) {

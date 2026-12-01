@@ -1,3 +1,4 @@
+import { currentGen, isJobCancelled, runCancellableJob } from "../../../core/media/jobCancel.js";
 /**
  * Fila dos comandos de mídia. Roda até `perChat` comandos ao mesmo tempo no mesmo chat e
  * `global` no bot todo (ffmpeg/sharp pesam: a VPS tem 2 núcleos). O resto espera a vez na ordem
@@ -16,7 +17,14 @@ export class ChatCommandQueue {
   enqueue(chatId, task) {
     const key = String(chatId ?? "unknown");
     return new Promise((resolve, reject) => {
-      this.waiting.push({ key, task, resolve, reject });
+      const gen = currentGen(key);
+      // Cancelado enquanto esperava na fila: nem começa. Durante: roda dentro do job cancelável.
+      const wrapped = () => {
+        const job = { chatId: key, gen };
+        if (isJobCancelled(job)) return true;
+        return runCancellableJob(key, gen, task);
+      };
+      this.waiting.push({ key, task: wrapped, resolve, reject });
       this._pump();
     });
   }
