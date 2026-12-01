@@ -430,40 +430,64 @@ async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDu
 
   // Compressão extra também vale pra figurinha curta (que já caberia): começa mais embaixo.
   const startStep = { low: 1, medium: 3, high: 5 }[compression] ?? 0;
-  for (let pi = startStep; pi < ffmpegPresets.length; pi += 1) {
-    const preset = ffmpegPresets[pi];
+
+  // Busca binária: acha o MELHOR degrau (mais alto) que cabe no teto com ~4 encodes, em vez de
+  // descer de um em um (lento) ou pular no chute (passava do ponto e saía feia/leve demais).
+  const sizes = new Map();
+  const encodeAt = async (idx) => {
+    if (sizes.has(idx)) return sizes.get(idx);
     if (isJobCancelled()) throw new Error("cancelado");
+    const out = `${output}.p${idx}.webp`;
     try {
-      await runVideoStickerEncode(inputPath, output, {
-        mode,
-        durationSec,
-        ...preset
-      });
+      await runVideoStickerEncode(inputPath, out, { mode, durationSec, ...ffmpegPresets[idx] });
     } catch {
       if (isJobCancelled()) throw new Error("cancelado");
-      continue;
     }
-    const size = stickerOutputSize(output);
-    if (size === 0) continue;
-    if (size <= budgetBytes) {
-      return { kind: "image", path: output };
-    }
-    if (size < bestSize) {
-      bestSize = size;
-      bestPath = output;
-    }
-    // Muito acima do teto: pula degraus (cada um corta ~15%) pra não demorar à toa.
-    const ratio = size / budgetBytes;
-    if (ratio > 1.3) {
-      const jump = Math.max(0, Math.floor(Math.log(ratio) / Math.log(1.2)) - 2);
-      pi = Math.min(pi + jump, ffmpegPresets.length - 2); // o último degrau sempre é tentado
+    const size = stickerOutputSize(out);
+    const r = { size: size || Number.POSITIVE_INFINITY, path: out };
+    sizes.set(idx, r);
+    return r;
+  };
+
+  let lo = startStep;
+  let hi = ffmpegPresets.length - 1;
+  let found = null;
+  const top = await encodeAt(lo);
+  if (top.size <= budgetBytes) {
+    found = lo;
+  } else {
+    const last = await encodeAt(hi);
+    if (last.size <= budgetBytes) {
+      // invariante: lo não cabe, hi cabe
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if ((await encodeAt(mid)).size <= budgetBytes) hi = mid;
+        else lo = mid;
+      }
+      found = hi;
     }
   }
 
-  // Nada coube: figurinha acima do limite o zap não anima. Melhor avisar do que mandar travada.
-  if (bestPath && bestSize <= budgetBytes * 1.25) {
-    return { kind: "image", path: bestPath };
+  let bestIdx = found;
+  if (bestIdx == null) {
+    for (const [idx, r] of sizes) {
+      if (r.size < bestSize) {
+        bestSize = r.size;
+        bestIdx = idx;
+      }
+    }
+    if (bestIdx == null || bestSize > budgetBytes * 1.25) bestIdx = null;
   }
+  for (const [idx, r] of sizes) {
+    if (idx !== bestIdx) {
+      try { unlinkSync(r.path); } catch { /* já sumiu */ }
+    }
+  }
+  if (bestIdx != null) {
+    renameSync(sizes.get(bestIdx).path, output);
+    return { kind: "image", path: output };
+  }
+  // Nada coube: figurinha acima do limite o zap não anima. Melhor avisar do que mandar travada.
   throw new Error(`figurinha ficou pesada demais (${Math.round(bestSize / 1024)}KB) — tenta um trecho mais curto`);
 }
 

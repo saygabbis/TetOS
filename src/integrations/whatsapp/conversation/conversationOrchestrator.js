@@ -1786,6 +1786,7 @@ export function createConversationOrchestrator(
     const timer = setTimeout(() => {
       // Digitando de novo (continuação)? Espera mais, até o teto da rajada.
       if (typing.isTyping(merged.remoteJid) && Date.now() - merged.burstStartedAt < DM_BURST_MAX_MS) {
+        console.log(`[digitando] ${merged.remoteJid}: ainda digitando — esperando completar antes de responder`);
         const next = { ...merged };
         delete next.timer;
         armDirectPending(key, next);
@@ -1875,6 +1876,7 @@ export function createConversationOrchestrator(
     scheduleDirectIncoming(withDefaults);
   }
 
+  const presenceLogAt = new Map();
   /** presence.update: { id: chat, presences: { participante: { lastKnownPresence } } }. */
   function onPresenceUpdate(update = {}) {
     const chat = jidNormalizedUser(update?.id ?? "");
@@ -1882,6 +1884,15 @@ export function createConversationOrchestrator(
     for (const [participant, info] of Object.entries(update?.presences ?? {})) {
       const presence = info?.lastKnownPresence;
       typing.set(chat, participant, presence);
+      // Diagnóstico: confirma que o "digitando…" chega (no máx. 1 linha por chat a cada 20s).
+      if (presence === "composing" || presence === "recording") {
+        const k = `${chat}|${presence}`;
+        const lastLog = presenceLogAt.get(k) ?? 0;
+        if (Date.now() - lastLog > 20_000) {
+          presenceLogAt.set(k, Date.now());
+          console.log(`[digitando] ${chat} ${presence === "recording" ? "gravando áudio" : "digitando"}`);
+        }
+      }
       if (presence === "paused" && !chat.endsWith("@g.us")) shortenPendingForChat(chat);
     }
   }
