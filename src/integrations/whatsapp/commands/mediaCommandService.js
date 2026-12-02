@@ -5,7 +5,13 @@ import { persistMedia } from "../media/mediaStore.js";
 import { resolveCommandTarget } from "./commandTargetResolver.js";
 import { findMediaOnDisk } from "./agentMediaResolver.js";
 import { isAnimatedRemoveBgTarget } from "../../../core/media/mediaProcessor.js";
-import { resolveStickerArgs } from "../../../core/media/stickerDurationParse.js";
+import {
+  STICKER_DURATION_MAX_MS,
+  describeStickerTiming,
+  hasStickerTimeOptions,
+  parseStickerTimingText,
+  resolveStickerArgs
+} from "../../../core/media/stickerDurationParse.js";
 import { cancelChatJobs, currentGen, isJobCancelled, runCancellableJob } from "../../../core/media/jobCancel.js";
 import {
   REMOVE_BG_MODEL_LABELS,
@@ -43,6 +49,49 @@ const borderMode = (mode, color) => (mode === "border" ? `border-${color || "000
 /** .stickerinserir: espera o áudio por 3 min. */
 const STICKER_INSERT_TTL_MS = 3 * 60 * 1000;
 const AUDIO_ID_ARG_RE = /^(?:som|audio|áudio|s):([0-9A-F]{12,40})$/i;
+
+/** Opções de tempo lidas do comando → opções do MediaProcessor. */
+function stickerTimingOpts(r = {}) {
+  return {
+    maxDurationMs: r.maxDurationMs,
+    compression: r.compression ?? null,
+    startMs: r.startMs ?? 0,
+    full: Boolean(r.full),
+    still: Boolean(r.still),
+    stillAtMs: r.stillAtMs ?? 0
+  };
+}
+
+/** Aviso quando pediram corte/max/min numa imagem parada. */
+const TIMING_ON_IMAGE_NOTE = "obs: tempo, corte, max e min são pra vídeo, gif ou figurinha animada 😉 nessa imagem fiz a figurinha normal";
+
+/** Tempo do .stickerinserir: sem nada dito, vai o áudio inteiro (até 30s). */
+function insertTiming(r = {}) {
+  const t = { ...stickerTimingOpts(r), clamped: Boolean(r.clamped) };
+  if (!t.full && t.maxDurationMs == null) {
+    t.full = true;
+    t.startMs = 0;
+  }
+  return t;
+}
+
+/** "o áudio inteiro (até 30s)", "de 5s a 12s do áudio", "os 16s primeiros do áudio" + parada. */
+function describeInsertTiming(t = {}) {
+  const audio = t.full
+    ? t.startMs
+      ? `do ${describeStickerTiming({ maxDurationMs: t.startMs })} até o fim do áudio (até ${STICKER_DURATION_MAX_MS / 1000}s)`
+      : `o áudio inteiro (até ${STICKER_DURATION_MAX_MS / 1000}s)`
+    : t.startMs
+      ? `${describeStickerTiming({ startMs: t.startMs, maxDurationMs: t.maxDurationMs, clamped: t.clamped })} do áudio`
+      : `os ${describeStickerTiming({ maxDurationMs: t.maxDurationMs })} primeiros do áudio`;
+  const visual = t.still ? ` · figurinha parada${t.stillAtMs ? ` no frame do ${describeStickerTiming({ maxDurationMs: t.stillAtMs })}` : ""}` : "";
+  return `${audio}${visual}`;
+}
+
+/** Mensagem dela pro erro de tempo ("o vídeo tem só 8s"); null se o erro é outro. */
+function timingErrorText(error) {
+  return error?.name === "StickerTimingError" ? String(error.message) : null;
+}
 
 function isWaConnectionError(error) {
   const msg = String(error?.message ?? error ?? "");
@@ -414,11 +463,20 @@ export class MediaCommandService {
           : parsedCommand.command === "csticker"
             ? "crop"
             : "stretch";
-      const output = await this.mediaProcessor.toSticker(resolved.media, mode, {
-        maxDurationMs: durationResolved.maxDurationMs,
-        compression: durationResolved.compression ?? null
-      });
+      let output;
+      try {
+        output = await this.mediaProcessor.toSticker(resolved.media, mode, stickerTimingOpts(durationResolved));
+      } catch (error) {
+        const msg = timingErrorText(error);
+        if (!msg) throw error;
+        await this.sendPresence("paused", remoteJid);
+        await this.safeSendMessage(remoteJid, { text: msg });
+        return true;
+      }
       await this.sendPresence("paused", remoteJid);
+      // ".sticker 5s" numa foto continua quieto (como sempre); corte/max/min avisam.
+      if (output?.timingIgnored && hasStickerTimeOptions(durationResolved)) return { ...output, note: TIMING_ON_IMAGE_NOTE };
+      if (durationResolved.clamped) return { ...output, note: `passou de ${STICKER_DURATION_MAX_MS / 1000}s, então cortei: ${describeStickerTiming(durationResolved)}` };
       return output;
     }
 
@@ -503,9 +561,12 @@ export class MediaCommandService {
     throw new Error(`unsupported media command: ${parsedCommand.command}`);
   }
 
-  /** Figurinha com som. Args: duração ("8s") e/ou som:<message id> com o áudio de outra mensagem. */
+  /**
+   * Figurinha com som. Args: tempo ("8s", "4s 9s", "max", "6s min") e/ou som:<message id> com o
+   * áudio de outra mensagem (aí o tempo vale pro áudio).
+   */
   async makeSoundSticker(parsedCommand, resolved, remoteJid) {
-    const args = parsedCommand.args ?? [];
+    const args = (parsedCommand.args ?? []).flatMap((a) => String(a ?? "").trim().split(/\s+/)).filter(Boolean);
     let audioPath = null;
     const audioArg = args.map((a) => String(a).match(AUDIO_ID_ARG_RE)).find(Boolean);
     if (audioArg) {
@@ -529,12 +590,22 @@ export class MediaCommandService {
       return true;
     }
     await this.sendPresence("composing", remoteJid);
-    const output = await this.mediaProcessor.toSoundSticker(resolved.media, borderMode(SOUND_STICKER_MODES[parsedCommand.command], durationResolved.color), {
-      maxDurationMs: durationResolved.maxDurationMs,
-      compression: durationResolved.compression ?? null,
-      audioPath
-    });
+    let output;
+    try {
+      output = await this.mediaProcessor.toSoundSticker(resolved.media, borderMode(SOUND_STICKER_MODES[parsedCommand.command], durationResolved.color), {
+        ...stickerTimingOpts(durationResolved),
+        audioPath
+      });
+    } catch (error) {
+      const msg = timingErrorText(error);
+      if (!msg) throw error;
+      await this.sendPresence("paused", remoteJid);
+      await this.safeSendMessage(remoteJid, { text: msg });
+      return true;
+    }
     await this.sendPresence("paused", remoteJid);
+    if (output?.timingIgnored && durationResolved.still) return { ...output, note: TIMING_ON_IMAGE_NOTE };
+    if (durationResolved.clamped) return { ...output, note: `passou de ${STICKER_DURATION_MAX_MS / 1000}s, então cortei: ${describeStickerTiming(durationResolved)}` };
     return output;
   }
 
@@ -549,19 +620,54 @@ export class MediaCommandService {
       await this.safeSendMessage(remoteJid, { text: durationResolved.error });
       return true;
     }
-    const secs = durationResolved.maxDurationMs ? Math.round(durationResolved.maxDurationMs / 100) / 10 : 10;
+    const timing = insertTiming(durationResolved);
+    const chosen = Boolean(durationResolved.maxDurationMs != null || durationResolved.full || durationResolved.still);
     const sent = await this.safeSendMessage(remoteJid, {
-      text: `manda o áudio agora *respondendo essa mensagem* 🎤 (até ${secs}s; serve áudio, vídeo ou arquivo de som)`
+      text:
+        `manda o áudio agora *respondendo essa mensagem* 🎤 serve áudio, vídeo ou arquivo de som.\n` +
+        `tempo: ${describeInsertTiming(timing)}` +
+        (chosen
+          ? ""
+          : `\nquer outro? me manda aqui: *16s* (os 16 primeiros), *5s 12s* (um trecho), *max* (inteiro) ou *min* (figurinha parada)`)
     });
     this.pendingStickerInserts ??= new Map();
     this.pendingStickerInserts.set(remoteJid, {
       media: resolved.media,
       userId: ctx.userId ?? null,
-      promptId: sent?.key?.id ?? null,
-      maxDurationMs: durationResolved.maxDurationMs,
-      compression: durationResolved.compression ?? null,
+      promptIds: [sent?.key?.id].filter(Boolean),
+      timing,
       expiresAt: Date.now() + STICKER_INSERT_TTL_MS
     });
+    return true;
+  }
+
+  /** Resposta em texto com tempo ("16s", "5s 12s", "max") pro .stickerinserir: confirma e segue esperando o áudio. */
+  async updateStickerInsertTiming({ pending, incoming, remoteJid, text, quotedId }) {
+    const toPrompt = Boolean(quotedId && pending.promptIds.includes(quotedId));
+    // Número solto sem marcar a mensagem dela pode ser papo ("16"): só vale com unidade ou palavra.
+    if (!toPrompt && /^\s*\d+(?:[.,]\d+)?\s*$/.test(text)) return false;
+    const parsed = parseStickerTimingText(text);
+    if (!parsed) return false;
+    if (parsed.error) {
+      await this.sendCommandReply(remoteJid, incoming, { text: `${parsed.error}\nmanda outro tempo ou já manda o áudio 🎤` });
+      pending.expiresAt = Date.now() + STICKER_INSERT_TTL_MS;
+      return true;
+    }
+    // Tempo do áudio e "min" (visual parado) são coisas separadas: mudar um mantém o outro.
+    const timing = parsed.still
+      ? { ...pending.timing, still: true, stillAtMs: parsed.stillAtMs ?? 0 }
+      : {
+          ...insertTiming(parsed),
+          compression: pending.timing?.compression ?? null,
+          still: Boolean(pending.timing?.still),
+          stillAtMs: pending.timing?.stillAtMs ?? 0
+        };
+    pending.timing = timing;
+    pending.expiresAt = Date.now() + STICKER_INSERT_TTL_MS;
+    const sent = await this.sendCommandReply(remoteJid, incoming, {
+      text: `beleza: ${describeInsertTiming(timing)} ✅\nagora manda o áudio *respondendo essa mensagem* 🎤 (ou manda outro tempo)`
+    });
+    if (sent?.key?.id) pending.promptIds.push(sent.key.id);
     return true;
   }
 
@@ -582,10 +688,20 @@ export class MediaCommandService {
       root.ephemeralMessage?.message ?? root.viewOnceMessage?.message ?? root.viewOnceMessageV2?.message ?? root;
     const doc = inner.documentMessage;
     const hasSound = inner.audioMessage || inner.videoMessage || /^(audio|video)\//i.test(String(doc?.mimetype ?? ""));
-    if (!hasSound) return false;
+    // Pendências antigas (antes de guardar vários ids) tinham um só.
+    pending.promptIds ??= [pending.promptId].filter(Boolean);
+    pending.timing ??= insertTiming({ maxDurationMs: pending.maxDurationMs, compression: pending.compression });
+    if (!hasSound) {
+      const text = String(inner.conversation ?? inner.extendedTextMessage?.text ?? "").trim();
+      if (!text) return false;
+      const quotedId = inner.extendedTextMessage?.contextInfo?.stanzaId ?? null;
+      // Respondendo outra mensagem: é outro assunto.
+      if (quotedId && !pending.promptIds.includes(quotedId)) return false;
+      return this.updateStickerInsertTiming({ pending, incoming, remoteJid, text, quotedId });
+    }
     const ctxInfo = inner.audioMessage?.contextInfo ?? inner.videoMessage?.contextInfo ?? doc?.contextInfo ?? null;
     // Pediu reply na mensagem dela; reply em outra coisa não conta.
-    if (pending.promptId && ctxInfo?.stanzaId && ctxInfo.stanzaId !== pending.promptId) return false;
+    if (pending.promptIds.length && ctxInfo?.stanzaId && !pending.promptIds.includes(ctxInfo.stanzaId)) return false;
     this.pendingStickerInserts.delete(remoteJid);
     return this.commandQueue.enqueue(remoteJid, () => this._cmdCtx.run({ remoteJid, incoming }, async () => {
       try {
@@ -604,10 +720,15 @@ export class MediaCommandService {
         });
         if (!audioPath) throw new Error("não consegui baixar o áudio");
         await this.sendPresence("composing", remoteJid);
+        const t = pending.timing ?? {};
         const output = await this.mediaProcessor.toSoundSticker(pending.media, "stretch", {
           audioPath,
-          maxDurationMs: pending.maxDurationMs,
-          compression: pending.compression ?? null
+          maxDurationMs: t.maxDurationMs,
+          compression: t.compression ?? null,
+          startMs: t.startMs ?? 0,
+          full: Boolean(t.full),
+          still: Boolean(t.still),
+          stillAtMs: t.stillAtMs ?? 0
         });
         await this.sendPresence("paused", remoteJid);
         if (output.noAudio) {
@@ -617,10 +738,18 @@ export class MediaCommandService {
         await this.sendWithActiveQuote(remoteJid, {
           soundSticker: { sticker: readFileSync(output.path), audio: readFileSync(output.audioPath), seconds: output.seconds }
         });
+        if (output.timingIgnored && t.still) await this.sendWithActiveQuote(remoteJid, { text: TIMING_ON_IMAGE_NOTE });
         this.appendCommandEvent({ commandName: "stickerinserir", status: "ok", remoteJid, actorId: userId });
       } catch (error) {
         if (!isWaConnectionError(error)) {
-          await this.sendWithActiveQuote(remoteJid, { text: `não deu pra pôr o som: ${error.message}` });
+          const msg = timingErrorText(error);
+          if (msg) {
+            // Tempo não coube nesse áudio: volta a esperar (outro áudio ou outro tempo).
+            this.pendingStickerInserts.set(remoteJid, { ...pending, expiresAt: Date.now() + STICKER_INSERT_TTL_MS });
+            await this.sendWithActiveQuote(remoteJid, { text: `${msg}\nmanda outro áudio ou outro tempo 🎤` });
+          } else {
+            await this.sendWithActiveQuote(remoteJid, { text: `não deu pra pôr o som: ${error.message}` });
+          }
         }
       }
       return true;
@@ -797,6 +926,7 @@ export class MediaCommandService {
       await this.safeSendMessage(remoteJid, {
         soundSticker: { sticker: outBuffer, audio: readFileSync(output.audioPath), seconds: output.seconds }
       });
+      if (output.note) await this.safeSendMessage(remoteJid, { text: output.note });
       return;
     }
 
@@ -834,6 +964,7 @@ export class MediaCommandService {
     }
 
     await this.safeSendMessage(remoteJid, { sticker: outBuffer });
+    if (output.note) await this.safeSendMessage(remoteJid, { text: output.note });
 
     if (
       parsedCommand.command === "optimize" &&

@@ -8,7 +8,7 @@ import { basename, extname, join } from "node:path";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import sharp from "sharp";
 import { isJobCancelled, registerJobProcess } from "./jobCancel.js";
-import { STICKER_DURATION_MAX_MS } from "./stickerDurationParse.js";
+import { STICKER_DURATION_MAX_MS, StickerTimingError } from "./stickerDurationParse.js";
 
 /** Duração padrão (sem tempo no comando). Com tempo (ex.: 14s) vai até o máximo das figurinhas. */
 export const SOUND_STICKER_MAX_SECONDS = 10;
@@ -73,7 +73,10 @@ export async function probeMedia(path) {
 export async function extractStickerAudio(inputPath, outputDir, { maxSeconds = SOUND_STICKER_MAX_SECONDS, startSeconds = 0 } = {}) {
   const info = await probeMedia(inputPath);
   if (!info.hasAudio) return null;
-  const cap = Math.max(0.5, Math.min(SOUND_STICKER_HARD_MAX_SECONDS, Number(maxSeconds) || SOUND_STICKER_MAX_SECONDS));
+  if (startSeconds > 0 && info.seconds != null && startSeconds >= info.seconds - 0.05) {
+    throw new StickerTimingError(`o áudio tem só ${Math.round(info.seconds * 10) / 10}s 😅 o começo (${Math.round(startSeconds * 10) / 10}s) passou do fim`);
+  }
+  const cap =Math.max(0.5, Math.min(SOUND_STICKER_HARD_MAX_SECONDS, Number(maxSeconds) || SOUND_STICKER_MAX_SECONDS));
   const total = Math.max(0, (info.seconds ?? cap) - startSeconds);
   const dur = Math.max(0.5, Math.min(cap, total || cap));
   const fadeOut = Math.max(0, dur - 0.12).toFixed(2);

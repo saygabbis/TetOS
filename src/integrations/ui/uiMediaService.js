@@ -104,7 +104,21 @@ export class UiMediaService {
       const duration = resolveStickerArgs(args ?? []);
       if (duration.error) throw new UiMediaError(duration.error);
       const mode = cmd === "bsticker" ? `border-${duration.color || "000000"}` : cmd === "fsticker" ? "contain" : cmd === "csticker" ? "crop" : "stretch";
-      const output = await processor.toSticker(media, mode, { maxDurationMs: duration.maxDurationMs, compression: duration.compression ?? null });
+      const output = await processor
+        .toSticker(media, mode, {
+          maxDurationMs: duration.maxDurationMs,
+          compression: duration.compression ?? null,
+          startMs: duration.startMs ?? 0,
+          full: Boolean(duration.full),
+          still: Boolean(duration.still),
+          stillAtMs: duration.stillAtMs ?? 0
+        })
+        .catch((error) => {
+          throw error?.name === "StickerTimingError" ? new UiMediaError(error.message) : error;
+        });
+      if (output?.timingIgnored && (duration.still || duration.full || duration.startMs != null)) {
+        notes.push("Tempo, corte, max e min são pra vídeo, GIF ou figurinha animada; nessa imagem saiu a figurinha normal.");
+      }
       return { attachments: [this.storeOutput(output, { sticker: true, animated: Boolean(output.isAnimated) })], notes };
     }
 

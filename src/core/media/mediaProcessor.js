@@ -22,13 +22,14 @@ import {
   removeImageBackground
 } from "./backgroundRemovalService.js";
 import { probeStickerIsAnimated, isLikelyStaticRaster } from "./stickerAnimation.js";
-import { STICKER_DURATION_MAX_MS } from "./stickerDurationParse.js";
+import { STICKER_DURATION_MAX_MS, StickerTimingError } from "./stickerDurationParse.js";
 import { readFileHead } from "./fileHead.js";
 import {
   SOUND_STICKER_HARD_MAX_SECONDS,
   SOUND_STICKER_MAX_SECONDS,
   extractStickerAudio,
   probeMedia,
+  runFfmpegAsync,
   soundStickerToMp4,
   animatedStickerToMp4,
   staticWebpToAnimated
@@ -159,6 +160,12 @@ async function reuseDerivedStickerIfFresh(
   if (needsAnimatedCheck && !(await isValidAnimatedSticker(finalPath, 512, durationMs))) {
     return null;
   }
+  if (needsAnimatedCheck) {
+    // Só reaproveita se a feita antes tem a duração pedida agora (".sticker 5s" e depois ".ssticker
+    // max" do mesmo vídeo não podem devolver a de 5s).
+    const tl = await readAnimatedTimeline(finalPath);
+    if (tl.pages > 1 && Math.abs(tl.totalMs - durationMs) > Math.max(600, durationMs * 0.15)) return null;
+  }
 
   return { kind: "image", path: finalPath, fromCache: true, sizeBytes: size };
 }
@@ -219,8 +226,51 @@ async function computeMaxPagesForDuration(inputPath, maxDurationMs) {
   return pages;
 }
 
-async function buildSharpAnimatedInputOpts(inputPath, maxDurationMs) {
+/** Linha do tempo de uma imagem animada (webp/gif) lida pelo sharp: o delay de cada frame. */
+export async function readAnimatedTimeline(inputPath) {
+  const meta = await sharp(inputPath, { animated: true, limitInputPixels: false }).metadata().catch(() => ({}));
+  const pages = Math.max(1, Number(meta?.pages ?? 1));
+  const raw = Array.isArray(meta?.delay) ? meta.delay : meta?.delay != null ? [meta.delay] : [100];
+  const delays = Array.from({ length: pages }, (_, i) => Number(raw[i % raw.length]) || 100);
+  return { pages, delays, totalMs: delays.reduce((a, b) => a + b, 0) };
+}
+
+/** Frame que está na tela no instante `ms`. */
+export function pageAtMs(delays, ms) {
+  let elapsed = 0;
+  for (let i = 0; i < delays.length; i += 1) {
+    if (elapsed + delays[i] > ms) return i;
+    elapsed += delays[i];
+  }
+  return Math.max(0, delays.length - 1);
+}
+
+/** Frames de `startMs` até `startMs + durationMs` (pro `page`/`pages` do sharp). */
+export function pageWindow(delays, startMs, durationMs) {
+  const page = pageAtMs(delays, startMs);
+  let elapsed = 0;
+  let count = 0;
+  for (let i = page; i < delays.length; i += 1) {
+    if (count > 0 && elapsed + delays[i] > durationMs) break;
+    elapsed += delays[i];
+    count += 1;
+  }
+  return { page, pages: Math.max(1, count) };
+}
+
+function fmtSecs(ms) {
+  return `${Math.round(ms / 100) / 10}s`;
+}
+
+async function buildSharpAnimatedInputOpts(inputPath, maxDurationMs, startSec = 0) {
   const opts = { animated: true, limitInputPixels: false };
+  if (startSec > 0) {
+    const { delays } = await readAnimatedTimeline(inputPath);
+    const win = pageWindow(delays, startSec * 1000, maxDurationMs || STICKER_DURATION_MAX_MS);
+    opts.page = win.page;
+    opts.pages = win.pages;
+    return opts;
+  }
   if (maxDurationMs) {
     const maxPages = await computeMaxPagesForDuration(inputPath, maxDurationMs);
     if (maxPages > 0) opts.pages = maxPages;
@@ -247,12 +297,13 @@ const ANIMATED_SHARP_PRESETS = Object.freeze([
   { edge: 416, quality: 36, effort: 1 }
 ]);
 
-async function gifAnimatedToStickerSharp(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs) {
-  const output = outPath(outputDir, inputPath, `sticker-${mode}`, "webp");
+async function gifAnimatedToStickerSharp(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs, timing = {}) {
+  const output = outPath(outputDir, inputPath, `sticker-${mode}${timing.suffix ?? ""}`, "webp");
   const budgetBytes = animatedStickerBudget(maxStickerBytes);
   const animatedInputOpts = await buildSharpAnimatedInputOpts(
     inputPath,
-    resolveAnimatedDurationMs(maxDurationMs)
+    resolveAnimatedDurationMs(maxDurationMs),
+    timing.startSec ?? 0
   );
 
   const resizeFor = (edge) => {
@@ -304,7 +355,7 @@ async function gifAnimatedToStickerSharp(inputPath, mode, outputDir, maxStickerB
   return null;
 }
 
-async function animatedGifToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs, compression = null) {
+async function animatedGifToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs, compression = null, timing = {}) {
   try {
     const ffmpegResult = await videoToSticker(
       inputPath,
@@ -312,7 +363,8 @@ async function animatedGifToSticker(inputPath, mode, outputDir, maxStickerBytes,
       outputDir,
       maxStickerBytes,
       maxDurationMs,
-      compression
+      compression,
+      timing
     );
     if (ffmpegResult?.path && stickerOutputSize(ffmpegResult.path) > 0) {
       return ffmpegResult;
@@ -325,7 +377,8 @@ async function animatedGifToSticker(inputPath, mode, outputDir, maxStickerBytes,
     mode,
     outputDir,
     maxStickerBytes,
-    maxDurationMs
+    maxDurationMs,
+    timing
   );
 }
 
@@ -389,11 +442,12 @@ function buildVideoStickerVf(mode, fps, edge, durationSec) {
   return `${f},scale=${edge}:${edge}:force_original_aspect_ratio=increase,crop=${edge}:${edge}${up},format=yuv420p`;
 }
 
-async function runVideoStickerEncode(inputPath, output, { mode, edge, fps, quality, durationSec }) {
+async function runVideoStickerEncode(inputPath, output, { mode, edge, fps, quality, durationSec, startSec = 0 }) {
   const vf = buildVideoStickerVf(mode, fps, edge, durationSec);
   await runFfmpeg(
     ffmpeg(inputPath)
-      .inputOptions(["-t", String(durationSec)])
+      // -ss antes do -i: pula direto pro começo do corte (".sticker 12s 18s").
+      .inputOptions([...(startSec > 0 ? ["-ss", startSec.toFixed(3)] : []), "-t", String(durationSec)])
       .outputOptions([
         "-an",
         "-vf",
@@ -418,8 +472,9 @@ async function runVideoStickerEncode(inputPath, output, { mode, edge, fps, quali
 /**
  * Vídeo/GIF → figurinha animada: ffmpeg libwebp direto, para no primeiro encode no budget.
  */
-async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs, compression = null) {
-  const output = outPath(outputDir, inputPath, `sticker-${mode}`, "webp");
+async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDurationMs, compression = null, timing = {}) {
+  const output = outPath(outputDir, inputPath, `sticker-${mode}${timing.suffix ?? ""}`, "webp");
+  const startSec = timing.startSec ?? 0;
   const budgetBytes = animatedStickerBudget(maxStickerBytes, compression);
   const durationMs = resolveAnimatedDurationMs(maxDurationMs);
   const durationSec = durationMs / 1000;
@@ -459,7 +514,7 @@ async function videoToSticker(inputPath, mode, outputDir, maxStickerBytes, maxDu
     if (isJobCancelled()) throw new Error("cancelado");
     const out = `${output}.p${idx}.webp`;
     try {
-      await runVideoStickerEncode(inputPath, out, { mode, durationSec, ...ffmpegPresets[idx] });
+      await runVideoStickerEncode(inputPath, out, { mode, durationSec, startSec, ...ffmpegPresets[idx] });
     } catch {
       if (isJobCancelled()) throw new Error("cancelado");
     }
@@ -1099,6 +1154,26 @@ return {
   };
 }
 
+/**
+ * Um frame parado (".sticker 18s min") → PNG. Vídeo pelo ffmpeg; GIF/webp animado pelo sharp
+ * (mantém a transparência e o ffmpeg não lê webp animado).
+ */
+async function extractStillFrame(inputPath, outputDir, atMs, { useSharp = false } = {}) {
+  const out = outPath(outputDir, inputPath, `frame-${Math.round(atMs)}`, "png");
+  try { unlinkSync(out); } catch { /* não tinha */ }
+  if (useSharp) {
+    const { delays } = await readAnimatedTimeline(inputPath);
+    await sharp(inputPath, { page: pageAtMs(delays, atMs), limitInputPixels: false }).png().toFile(out);
+    return out;
+  }
+  // Perto do fim o -ss exato às vezes não acha frame: tenta meio segundo antes.
+  for (const ms of atMs > 0 ? [atMs, Math.max(0, atMs - 500)] : [0]) {
+    const r = await runFfmpegAsync(["-ss", (ms / 1000).toFixed(3), "-i", inputPath, "-frames:v", "1", "-an", "-sn", "-dn", out]);
+    if (r.ok && stickerOutputSize(out) > 0) return out;
+  }
+  throw new StickerTimingError("não consegui pegar esse frame do vídeo 😕 tenta outro tempo");
+}
+
 export class MediaProcessor {
   constructor({
     outputDir = "./data/media/derived",
@@ -1118,9 +1193,24 @@ export class MediaProcessor {
     this.removeBgModel = ["small", "medium", "large"].includes(removeBgModel) ? removeBgModel : "small";
   }
 
-  async toSticker(input, mode = "stretch", { maxDurationMs, compression = null } = {}) {
+  /**
+   * Figurinha. Tempo (opcional): `maxDurationMs` = os N primeiros ms (padrão 5s) · `startMs` +
+   * `maxDurationMs` = um trecho · `full` = do `startMs` até o fim (até 30s) · `still` = parada no
+   * frame de `stillAtMs`. Em imagem parada o tempo não muda nada: volta `timingIgnored: true`.
+   */
+  async toSticker(input, mode = "stretch", { maxDurationMs, compression = null, startMs = 0, full = false, still = false, stillAtMs = 0 } = {}) {
     if (!input?.path || !input?.type) throw new Error("invalid media input");
     if (!existsSync(input.path)) throw new Error("arquivo de midia nao encontrado");
+    if (still || full || Number(startMs) > 0) {
+      return this.toTimedSticker(input, mode, {
+        maxDurationMs,
+        compression,
+        startMs: Math.max(0, Number(startMs) || 0),
+        full: Boolean(full),
+        still: Boolean(still),
+        stillAtMs: Math.max(0, Number(stillAtMs) || 0)
+      });
+    }
     const animatedDurationMs = resolveAnimatedDurationMs(maxDurationMs);
     const level = compression ?? null;
 
@@ -1184,28 +1274,108 @@ export class MediaProcessor {
     return level ? result : this.autoOptimizeIfNeeded(result);
   }
 
+  /** ".sticker 12s 18s" (trecho), ".sticker max" (inteiro), ".sticker 18s min" (frame parado). */
+  async toTimedSticker(input, mode, { maxDurationMs, compression, startMs, full, still, stillAtMs }) {
+    const level = compression ?? null;
+    const videoType = input.type === "video" || input.type === "gif";
+    if (!videoType && !["image", "sticker", "document"].includes(input.type)) {
+      throw new Error(`unsupported media type for sticker: ${input.type}`);
+    }
+    const animatedImage =
+      !videoType &&
+      !isLikelyStaticRaster(input.path) &&
+      (await probeStickerIsAnimated(input.path, { isAnimatedHint: input.isAnimated }));
+    if (!videoType && !animatedImage) {
+      // Imagem parada: corte e frame não mudam nada. Faz a normal e avisa quem chamou.
+      const plain = await this.toSticker(input, mode, { compression: level });
+      return { ...plain, timingIgnored: true };
+    }
+    // Vídeo de verdade vai pelo ffmpeg; GIF e webp animado têm a linha do tempo lida pelo sharp.
+    const viaVideo = videoType && !isGifLikeFile(input.path);
+    let totalMs = null;
+    if (viaVideo) {
+      const secs = (await probeMedia(input.path)).seconds;
+      if (secs > 0) totalMs = Math.round(secs * 1000);
+    } else {
+      const tl = await readAnimatedTimeline(input.path);
+      if (tl.pages > 1) totalMs = tl.totalMs;
+    }
+    const what = viaVideo ? "o vídeo" : "essa animação";
+
+    if (still) {
+      if (totalMs != null && stillAtMs >= totalMs) {
+        throw new StickerTimingError(`${what} tem só ${fmtSecs(totalMs)} 😅 escolhe um tempo antes disso`);
+      }
+      const frame = await extractStillFrame(input.path, this.outputDir, stillAtMs, { useSharp: !viaVideo });
+      const result = await imageToSticker(frame, mode, this.outputDir, this.maxStickerBytes);
+      if (!result?.path || stickerOutputSize(result.path) === 0) throw new Error("falha ao gerar figurinha");
+      return { ...result, isAnimated: false, still: true };
+    }
+
+    if (totalMs != null && startMs >= totalMs) {
+      throw new StickerTimingError(`${what} tem só ${fmtSecs(totalMs)} 😅 o começo do corte (${fmtSecs(startMs)}) passou do fim`);
+    }
+    let durMs = full ? STICKER_DURATION_MAX_MS : resolveAnimatedDurationMs(maxDurationMs);
+    if (totalMs != null) durMs = Math.min(durMs, totalMs - startMs);
+    durMs = Math.max(100, Math.round(durMs));
+    // Nome próprio por trecho (e sem o cache das figurinhas normais).
+    const timing = { startSec: startMs / 1000, suffix: `-t${Math.round(startMs)}-${durMs}` };
+    const result = viaVideo
+      ? await videoToSticker(input.path, mode, this.outputDir, this.maxStickerBytes, durMs, level, timing)
+      : await animatedGifToSticker(input.path, mode, this.outputDir, this.maxStickerBytes, durMs, level, timing);
+    if (!result?.path || stickerOutputSize(result.path) === 0) throw new Error("falha ao gerar figurinha");
+    const done = level ? result : await this.autoOptimizeIfNeeded(result);
+    return { ...done, isAnimated: true, startMs, durationMs: durMs };
+  }
+
   /**
    * Figurinha com som. Áudio vem de `audioPath` (ex.: .stickerinserir) ou da própria mídia (vídeo).
+   * Tempo: com áudio de outra mensagem, o tempo é do ÁUDIO (e `still` deixa o visual parado no
+   * frame de `stillAtMs`); com o som da própria mídia, o mesmo trecho vale pro vídeo e pro áudio.
    * Retorna { kind: "soundSticker", path, audioPath, seconds } — ou a figurinha comum com
    * `noAudio: true` quando não tem som pra pôr.
    */
-  async toSoundSticker(input, mode = "stretch", { maxDurationMs, audioPath = null, compression = null } = {}) {
-    // Sem tempo no comando: 10s. Com tempo (".scsticker 14s"): o que pediu, até o máximo das figurinhas.
-    const capMs = Math.min(Number(maxDurationMs) || SOUND_STICKER_MAX_SECONDS * 1000, SOUND_STICKER_HARD_MAX_SECONDS * 1000);
+  async toSoundSticker(
+    input,
+    mode = "stretch",
+    { maxDurationMs, audioPath = null, compression = null, startMs = 0, full = false, still = false, stillAtMs = 0 } = {}
+  ) {
+    const hardMs = SOUND_STICKER_HARD_MAX_SECONDS * 1000;
+    // Sem tempo no comando: 10s. Com tempo (".scsticker 14s"): o que pediu. "max": até 30s.
+    const capMs = full ? hardMs : Math.min(Number(maxDurationMs) || SOUND_STICKER_MAX_SECONDS * 1000, hardMs);
+    const separateAudio = Boolean(audioPath);
     const audioSrc = audioPath ?? input?.soundAudioPath ?? input?.path;
-    const audio = audioSrc ? await extractStickerAudio(audioSrc, this.outputDir, { maxSeconds: capMs / 1000 }) : null;
-    // Figurinha que já existe (stickerinserir) não precisa ser refeita.
-    let sticker =
-      input.type === "sticker" && audioPath
-        ? { kind: "sticker", path: input.path }
-        : await this.toSticker(input, mode, { maxDurationMs: audio ? Math.max(1000, Math.round(audio.seconds * 1000)) : capMs, compression });
+    const audioStartMs = still ? (separateAudio ? 0 : stillAtMs) : Math.max(0, Number(startMs) || 0);
+    const audio = audioSrc
+      ? await extractStickerAudio(audioSrc, this.outputDir, { maxSeconds: capMs / 1000, startSeconds: audioStartMs / 1000 })
+      : null;
+    const audioMs = audio ? Math.max(1000, Math.round(audio.seconds * 1000)) : null;
+    let sticker;
+    if (still) {
+      sticker = await this.toSticker(input, mode, { still: true, stillAtMs, compression });
+    } else if (input.type === "sticker" && separateAudio) {
+      // Figurinha que já existe (stickerinserir) não precisa ser refeita.
+      sticker = { kind: "sticker", path: input.path };
+    } else if (separateAudio) {
+      sticker = await this.toSticker(input, mode, { maxDurationMs: audioMs ?? capMs, compression });
+    } else if (audioMs) {
+      sticker = await this.toSticker(input, mode, { maxDurationMs: audioMs, compression, startMs: audioStartMs });
+    } else {
+      sticker = await this.toSticker(input, mode, { maxDurationMs: capMs, compression, startMs, full });
+    }
     if (!audio) return { ...sticker, noAudio: true };
-    const animated = await probeStickerIsAnimated(sticker.path, { isAnimatedHint: input.isAnimated });
+    const animated = still ? false : await probeStickerIsAnimated(sticker.path, { isAnimatedHint: input.isAnimated });
     if (!animated) {
       const anim = await staticWebpToAnimated(sticker.path, this.outputDir, Math.ceil(audio.seconds));
       if (anim) sticker = { ...sticker, path: anim };
     }
-    return { kind: "soundSticker", path: sticker.path, audioPath: audio.path, seconds: audio.seconds };
+    return {
+      kind: "soundSticker",
+      path: sticker.path,
+      audioPath: audio.path,
+      seconds: audio.seconds,
+      ...(sticker.timingIgnored ? { timingIgnored: true } : {})
+    };
   }
 
   /** .toimg de figurinha com som: sempre MP4 com o áudio (nunca GIF), num passo só. */
