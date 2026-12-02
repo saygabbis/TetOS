@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
 /**
- * Cliente do Convenus (o conversor da Gabbis: convert.saygabbis.cloud, mesma VPS na porta 5180).
+ * Cliente do Convenus (o conversor da Gabbis: convert.amysuu.cloud, mesma VPS na porta 5180).
  * Ele já tem yt-dlp atualizado, cookies do YouTube, WARP e PO token — baixa de YouTube, YouTube
  * Music, Spotify, Deezer, Apple Music, X, Instagram, TikTok, Bluesky, Facebook, SoundCloud, Twitch,
  * Vimeo, Pinterest, Tumblr… e converte arquivos (vídeo, áudio, imagem, PDF, docx, planilha…).
@@ -30,7 +30,7 @@ export class ConvenusError extends Error {
 
 export class ConvenusClient {
   constructor({
-    baseUrls = ["http://127.0.0.1:5180", "https://convert.saygabbis.cloud"],
+    baseUrls = ["http://127.0.0.1:5180", "https://convert.amysuu.cloud"],
     outputDir = "./data/media/derived",
     jobTimeoutMs = 15 * 60_000,
     pollMs = 1500,
