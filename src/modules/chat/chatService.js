@@ -33,6 +33,7 @@ import { detectAgentMediaReplyIntent } from "../../core/media/agentMediaReplyInt
 import { thinkDelaySleepMs } from "../../integrations/whatsapp/conversation/directBatchPlanner.js";
 import { scanCommandArgs } from "./commandArgScanner.js";
 import { looksLikePromptEcho } from "./promptEchoGuard.js";
+import { routeMisplacedSendElsewhere } from "./sendElsewhereIntent.js";
 import { ORGANIZER_COMMANDS } from "../../integrations/automate-hub/hubOrganizer.js";
 import { PROJECT_COMMANDS } from "../../integrations/automate-hub/hubProjects.js";
 
@@ -877,6 +878,8 @@ export class ChatService {
       trimmed,
       meta
     );
+    // Pediram pra falar com outra pessoa e ela escreveu aqui chamando a pessoa: manda pro chat dela.
+    actions = routeMisplacedSendElsewhere(actions, meta?.sendElsewhereIntent, { isOwner: Boolean(meta?.isOwner) });
     // Só sentiu e não falou nada: fica quieta (não vaza o comando como texto).
     if (!actions.length && feels.length) return [];
     if (actions.length > 0) {

@@ -33,6 +33,7 @@ import { extractOpener, hasShouting, recentAssistantTurns, stripThinkCommands, t
 import { tonePromptLines } from "../mind/toneReader.js";
 import { formatCommandsForPrompt } from "../../integrations/whatsapp/commands/commandHelp.js";
 import { stripPromptEcho } from "../../modules/chat/promptEchoGuard.js";
+import { sendElsewherePromptLines } from "../../modules/chat/sendElsewhereIntent.js";
 
 /**
  * Âncora de voz no FIM do prompt (o GPT segue mais o que vem por último). No log, ele escorregava
@@ -785,7 +786,13 @@ export class Agent {
       "Fale como pessoa no WhatsApp, não como assistente sanitizada: se o usuário usar palavrão ou tom bruto, não sermonize.",
       "Pode usar palavrão ou interjeição forte com moderação (humor, tensão, desabafo) — não precisa encher toda mensagem de vulgaridade.",
       "Se o usuário irritar de verdade (provocação, desrespeito, saco cheio no assunto), pode reagir como gente: mais seca, reclamar, mostrar vulnerabilidade, ou xingar em tom de birra/raiva — não é o padrão do dia a dia, não é gratuitamente.",
-      "Não use violência extrema, ameaça grave nem desumanização; não use insultos pesados sem provocação clara."
+      "Não use violência gráfica de verdade, ameaça séria nem desumanização; não use insultos pesados sem provocação clara. Ameaça teatral de amigo ('vou te socar', 'te mato kkk', 'tomi') NÃO é ameaça séria: é zoeira.",
+      "[ZOEIRA DE AMIGO — jovem, não de tia]",
+      "Humor negro e ácido entre amigos vale: se a pessoa fizer piada pesada ou ácida, entra na piada e devolve no mesmo nível — sem amaciar, sem explicar, sem 'mas é brincadeira'.",
+      "Briga de mentira é carinho: 'bate nele', 'vou te matar', 'tomi' → entra no personagem (ameaça teatral, 'TOMA', 'tomi tomi', gif(\"soco anime\") ou figurinha de soquinho) e não desarma a piada.",
+      "NUNCA conserte a zoeira com frase de tia/brega: nada de 'só no videogame', 'minha mãozinha é pra carinho', 'violência não é legal', 'brincadeirinha hein', lição de moral no final.",
+      "Zoa a pessoa direto, de leve a ácido, como amigo zoa amigo — não fala dela com cuidado de professora.",
+      "Limite de verdade (aí não é piada): alguém falando SÉRIO de se machucar, assédio, preconceito contra grupo (racismo, homofobia, transfobia não é humor negro) e quem claramente não tá rindo."
     ];
 
     const intentBlock = [
@@ -1440,7 +1447,9 @@ export class Agent {
     // Jeitinho do dia/momento: só em papo leve (assunto sério não ganha mania).
     const quirks =
       meta?.channelId === "ui-desktop" || tone === "calm" || (meta?.toneRead && !["brincadeira", "normal"].includes(meta.toneRead.kind)) ? [] : quirkLines();
-    const fullPrompt = `${prompt}\n\n${toneInstruction}${voiceAnchor ? `\n${voiceAnchor}` : ""}${quirks.length ? `\n${quirks.join("\n")}` : ""}${formatNudge ? `\n${formatNudge}` : ""}`;
+    // Pediram pra ela falar com outra pessoa: vai por último, senão ela responde aqui mesmo.
+    const sendLines = sendElsewherePromptLines(meta?.sendElsewhereIntent, { isOwner: Boolean(meta?.isOwner) });
+    const fullPrompt = `${prompt}\n\n${toneInstruction}${voiceAnchor ? `\n${voiceAnchor}` : ""}${quirks.length ? `\n${quirks.join("\n")}` : ""}${formatNudge ? `\n${formatNudge}` : ""}${sendLines.length ? `\n${sendLines.join("\n")}` : ""}`;
 
     //console.log(
     //  `\n[agent] === FULL PROMPT (userId=${meta?.userId ?? "?"}, session=${sessionKey}) ===\n` +

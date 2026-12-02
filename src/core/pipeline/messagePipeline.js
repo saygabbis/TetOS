@@ -39,8 +39,10 @@ import { formatSearchResults } from "../../modules/web/searchAdapter.js";
 import { detectWeatherQuestion, formatWeatherForPrompt } from "../../modules/web/weather.js";
 import {
   addProfileNicknames,
+  buildIdentityIndex,
   captureTetoNicknamesFromReplies
 } from "../channels/waIdentity.js";
+import { detectSendElsewhereIntent } from "../../modules/chat/sendElsewhereIntent.js";
 import {
   applyUserBoundary,
   clearUserBoundaryFacts,
@@ -233,6 +235,37 @@ function buildStyleHint(input, tone, existingProfile, normalizedHistory, runtime
     learnedStyleLines,
     learnedExpressions: Object.keys(learned.expressions ?? {}).slice(0, 10)
   };
+}
+
+/**
+ * "Manda mensagem pra ele…": pra quem? Nomes vêm dos perfis de verdade (por id) e da lista do grupo;
+ * "ele/ela" vira o último nome citado no papo (nunca a própria pessoa que pediu nem a Teto).
+ */
+function buildSendElsewhereIntent(runtime, { input, recentHistory, groupRoster, pushName, isOwner }) {
+  if (!detectSendElsewhereIntent(input)) return null;
+  const isIdLike = (k) => /^(dm-)?[0-9]{8,}(::.*)?$/.test(String(k ?? ""));
+  const byName = new Map();
+  const add = (names, owner) => {
+    const list = names.map((n) => String(n ?? "").trim()).filter((n) => n.length >= 3);
+    for (const n of list) if (!byName.has(n.toLowerCase())) byName.set(n.toLowerCase(), { name: n, aliases: list });
+  };
+  for (const m of groupRoster?.members ?? []) add([m.displayName, m.preferredName, ...(m.nicknames ?? [])]);
+  try {
+    for (const e of buildIdentityIndex(runtime).values()) {
+      if (isIdLike(e.canonicalUserId)) add([e.displayName, e.preferredName, ...(e.nicknames ?? [])]);
+    }
+  } catch {
+    /* sem índice: segue só com o grupo */
+  }
+  const ignoreNames = ["teto", "tetos", pushName, ...(isOwner ? ["gabbis", "gabbi", "gabbrielly"] : [])].filter(Boolean);
+  const intent = detectSendElsewhereIntent(input, {
+    recentTexts: (recentHistory ?? []).slice(-8).map((r) => String(r?.content ?? "")),
+    knownNames: [...byName.values()].map((v) => v.name),
+    ignoreNames
+  });
+  if (!intent) return null;
+  const hit = intent.target ? byName.get(String(intent.target).toLowerCase()) : null;
+  return { ...intent, aliases: hit?.aliases ?? [] };
 }
 
 /** O que um membro disse numa rajada de grupo: nome, pronome, fatos e resumo — no perfil DELE, escopo do grupo. */
@@ -1086,6 +1119,7 @@ export async function runMessagePipeline(runtime, payload = {}) {
       repertoireModeActive: Boolean(runtime.stickerRepertoireMode?.isActive?.(safeUserId)),
       stickersPath: runtime.defaults.stickersPath,
       imageGenIntent: detectImageGenerationIntent(input),
+      sendElsewhereIntent: buildSendElsewhereIntent(runtime, { input, recentHistory, groupRoster, pushName, isOwner }),
       urlDownloadIntent: detectAgentUrlDownloadIntent(input, {
         quotedMessage,
         quotedMessageId,
