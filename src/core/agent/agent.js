@@ -32,6 +32,7 @@ import { buildPlatformBlock, markdownRuleLine } from "./platformPrompt.js";
 import { extractOpener, hasShouting, recentAssistantTurns, stripThinkCommands, tameRawReply } from "../../modules/chat/styleRegulator.js";
 import { tonePromptLines } from "../mind/toneReader.js";
 import { formatCommandsForPrompt } from "../../integrations/whatsapp/commands/commandHelp.js";
+import { stripPromptEcho } from "../../modules/chat/promptEchoGuard.js";
 
 /**
  * Âncora de voz no FIM do prompt (o GPT segue mais o que vem por último). No log, ele escorregava
@@ -1459,6 +1460,14 @@ export class Agent {
       String(reply ?? "").trim() +
       `\n[agent] === END LLM RESPONSE ===\n`
     );
+
+    // Instrução vazada ("Responda como se fosse uma mensagem…") não é fala dela: sai antes de virar
+    // mensagem e antes de entrar na memória (senão ela "lembra" de ter dito aquilo e repete).
+    const echo = stripPromptEcho(reply);
+    if (echo.removed) {
+      console.warn(`[agent] tirei ${echo.removed} linha(s) de instrução vazada da resposta (session=${sessionKey})`);
+      reply = echo.text || "[SEM_RESPOSTA]";
+    }
 
     if (!Agent.isSilentReply(reply)) {
       const stored = tameRawReply(stripThinkCommands(reply), { recentTurns: recentAssistantTurns(this.shortTerm.getAll(sessionKey)), tone: meta?.toneRead ?? null });

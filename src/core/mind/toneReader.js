@@ -24,6 +24,11 @@ const norm = (s) =>
 
 // "morrer de rir", "me mata de vergonha", "tô morta kkk" não são crise.
 const CRISIS_FALSE = /(morr\w*|mat\w*|mort[ao]s?)\s+(de\s+)?(rir|rindo|vergonha|fome|sono|calor|frio|tedio|cansaco|saudade|inveja|amor|curiosidade|ansiedade|trabalhar|trabalho|estudar|treinar|treino)|to\s+mort[ao]\b.*k{2,}|quase\s+morri\s+de/;
+// "ces vão querer me matar", "a Gabbis vai me matar", "vc quer me matar?": quem mata é OUTRA pessoa
+// (exagero de zap, "vão ficar bravos comigo"). Sai do texto antes de procurar crise. Formas que podem
+// ser a própria pessoa ("eu ia me matar", "queria me matar") NÃO entram aqui.
+const OTHERS_KILL_ME = /\b(?:vao|vai|querem|quer|iam|podem|pode)\s+(?:querer\s+|acabar\s+|ficar\s+loucos?\s+e\s+)?me\s+matar\b/g;
+
 /** Sempre crise, mesmo com risada junto. */
 const CRISIS = [
   /\bme\s+matar\b/,
@@ -116,7 +121,8 @@ function matchAny(list, t) {
 export function classifyMessage(text = "") {
   const t = norm(text);
   if (!t.trim()) return "normal";
-  if (!CRISIS_FALSE.test(t) && (matchAny(CRISIS, t) || (matchAny(CRISIS_WEAK, t) && !hasLaughter(text)))) return "crise";
+  const selfOnly = t.replace(OTHERS_KILL_ME, " ");
+  if (!CRISIS_FALSE.test(t) && (matchAny(CRISIS, selfOnly) || (matchAny(CRISIS_WEAK, selfOnly) && !hasLaughter(text)))) return "crise";
   if (matchAny(SAD, t)) return "triste";
   if (matchAny(ANGRY, t)) return "irritado";
   const laughs = hasLaughter(text);

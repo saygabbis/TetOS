@@ -28,6 +28,7 @@ import { applyVisionFields, extractPhone, isWaConnectionError, logThinking, slee
 import { TypingTracker } from "../inbound/typingTracker.js";
 import { DEFAULTS } from "../../../infra/config/defaults.js";
 import { recentAssistantTurns, regulateBubbles, regulateMessageActions } from "../../../modules/chat/styleRegulator.js";
+import { correctionQuoteFor } from "../../../modules/chat/typoCorrectionQuote.js";
 import { findGif } from "../../../core/media/gifSearch.js";
 
 /** Máximo que a Teto espera antes de mandar a resposta se a pessoa voltou a digitar. */
@@ -495,6 +496,13 @@ export function createConversationOrchestrator(
           releaseOutboundDedupe(runtime.__waRecentOutbound, remoteJid, content);
         }
         const sentId = sent?.key?.id ?? sent?.message?.key?.id ?? null;
+        if (sentId) {
+          try {
+            options?.onSent?.(sentId, content);
+          } catch {
+            /* ignore */
+          }
+        }
         if (sentId && chatMessageIndex) {
           chatMessageIndex.append({
             channelId: remoteJid,
@@ -845,6 +853,8 @@ export function createConversationOrchestrator(
         let executedActions = false;
         let reactedThisTurn = false;
         let autoQuotedThisTurn = false;
+        // Última bolha que ela mandou neste turno: a correção "palavra*" cita ela, não a pessoa.
+        let lastOwnBubbleId = null;
         if (replies && Array.isArray(replies.actions) && replies.actions.length > 0 && allowReply) {
           executedActions = true;
           const softened = runtime.userPatterns
@@ -1303,13 +1313,19 @@ export function createConversationOrchestrator(
                 }
               } else if (action.type === "message") {
                 console.log(`${logPrefix} executing action message: ${action.text} (quoteId: ${action.quoteId})`);
-                const explicitQuote = action.quoteId ?? null;
+                const correction = item.tetosCommand ? null : correctionQuoteFor(action.text, { lastOwnBubbleId });
+                const explicitQuote = correction ? correction.quoteId : action.quoteId ?? null;
                 const autoQuoteId = item.tetosCommand
                   ? null
-                  : explicitQuote ??
-                    (autoQuotedThisTurn ? null : resolveOutgoingQuoteId(item));
+                  : correction
+                    ? correction.quoteId
+                    : explicitQuote ??
+                      (autoQuotedThisTurn ? null : resolveOutgoingQuoteId(item));
                 if (!explicitQuote && autoQuoteId) {
                   autoQuotedThisTurn = true;
+                }
+                if (correction) {
+                  console.log(`${logPrefix} correção "${action.text}" → ${correction.ownBubble ? `cita a própria bolha ${correction.quoteId}` : "sem citação"}`);
                 }
                 const quoteKey = resolveActionQuoteKey(autoQuoteId, item);
                 await sendReplies(item.remoteJid, item.userId, item.sessionId, [action.text], token, {
@@ -1320,7 +1336,10 @@ export function createConversationOrchestrator(
                   participantId: item.participantId ?? null,
                   participantJid: item.participantJid ?? item.messageKey?.participant ?? null,
                   quoteMessageKey: quoteKey,
-                  tetosCommand: item.tetosCommand === true
+                  tetosCommand: item.tetosCommand === true,
+                  onSent: (id) => {
+                    lastOwnBubbleId = id;
+                  }
                 });
                 outputKind = RESPONSE_OUTPUTS.TEXT;
               }

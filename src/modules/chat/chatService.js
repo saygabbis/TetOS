@@ -32,6 +32,7 @@ import { resolveOutgoingQuoteId } from "../../integrations/whatsapp/inbound/mess
 import { detectAgentMediaReplyIntent } from "../../core/media/agentMediaReplyIntent.js";
 import { thinkDelaySleepMs } from "../../integrations/whatsapp/conversation/directBatchPlanner.js";
 import { scanCommandArgs } from "./commandArgScanner.js";
+import { looksLikePromptEcho } from "./promptEchoGuard.js";
 import { ORGANIZER_COMMANDS } from "../../integrations/automate-hub/hubOrganizer.js";
 import { PROJECT_COMMANDS } from "../../integrations/automate-hub/hubProjects.js";
 
@@ -360,6 +361,9 @@ export function softenModeratorTone(actions = []) {
 /** Evita reply na msg que acabou de chegar, excesso de reagir e prioriza stickers. */
 export function sanitizeOutgoingActions(actions = [], meta = {}) {
   if (!Array.isArray(actions) || !actions.length) return actions;
+  // Última barreira: bolha que é instrução vazada do prompt nunca sai (vale pra qualquer caminho de geração).
+  actions = actions.filter((a) => !(a?.type === "message" && looksLikePromptEcho(a.text)));
+  if (!actions.length) return actions;
   actions = softenModeratorTone(actions);
 
   const explicitReact = actions.some((a) => a.type === "react");

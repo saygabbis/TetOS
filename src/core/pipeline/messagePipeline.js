@@ -26,7 +26,7 @@ import {
 } from "../media/visualKnowledgeIntent.js";
 import { mergeBrainCloseDecision } from "../brain/ConversationPhaseEngine.js";
 import { isOwnerContact, touchUserActivity } from "../channels/userActivity.js";
-import { fixMisaddressedOwnerNameInReplies, isPlausibleHumanNickname } from "../channels/profileFacts.js";
+import { fixMisaddressedOwnerNameInReplies, fixTruncatedDigitNamesInReplies, isPlausibleHumanNickname } from "../channels/profileFacts.js";
 import {
   buildChannelTimelineForPrompt,
   DEFAULT_CHANNEL_HISTORY_LIMIT,
@@ -1157,6 +1157,20 @@ export async function runMessagePipeline(runtime, payload = {}) {
       isOwner,
       interlocutorName
     });
+  }
+
+  // "Kzer" → "Kzer0": nome com número no fim nunca sai cortado.
+  if (Array.isArray(replies) && (replies.length || replies.actions?.length)) {
+    const facts = existingProfile?.facts ?? {};
+    replies = fixTruncatedDigitNamesInReplies(replies, [
+      pushName,
+      partnerDisplayName,
+      facts.displayName,
+      facts.name,
+      facts.preferredName,
+      ...(Array.isArray(facts.nicknames) ? facts.nicknames : []),
+      ...(groupRoster?.members ?? []).flatMap((m) => [m.displayName, m.preferredName, ...(m.nicknames ?? [])])
+    ]);
   }
 
   if (runtime.brainOrchestrator?.logTurn) {

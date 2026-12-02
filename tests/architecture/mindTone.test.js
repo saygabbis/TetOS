@@ -17,6 +17,18 @@ describe("leitura de tom", () => {
     expect(classifyMessage("eu me mato de trabalhar")).not.toBe("crise");
   });
 
+  it("outra pessoa 'me matar' é exagero, não crise; a própria pessoa continua sendo", () => {
+    // Do grupo: o Fulvio falou isso de gastar dinheiro e ela mandou CVV/SAMU no grupo.
+    expect(classifyMessage("ces vao querer me matar")).not.toBe("crise");
+    expect(classifyMessage("a Gabbis vai me matar kkkk")).not.toBe("crise");
+    expect(classifyMessage("vc quer me matar do coração?")).not.toBe("crise");
+    expect(classifyMessage("meus pais vão me matar")).not.toBe("crise");
+    expect(classifyMessage("eu vou me matar")).toBe("crise");
+    expect(classifyMessage("quero me matar")).toBe("crise");
+    expect(classifyMessage("eu ia me matar ontem")).toBe("crise");
+    expect(classifyMessage("eles vão me matar e eu vou me matar antes")).toBe("crise");
+  });
+
   it("outros tons", () => {
     expect(classifyMessage("to muito triste hoje")).toBe("triste");
     expect(classifyMessage("minha avó faleceu")).toBe("triste");

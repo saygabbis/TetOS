@@ -5,7 +5,7 @@
  *
  * - "window": ela já está conversando com essa pessoa; tende a seguir, mas cansa e pula "kkkk".
  * - "bystander": papo dos outros; entra raramente, só com a conversa rolando (contexto) e sabendo
- *   que não era com ela.
+ *   que não era com ela. Mensagem que marca/responde outra pessoa nunca puxa ela.
  */
 
 import { HABITS, temperament } from "../mind/temperament.js";
@@ -26,7 +26,11 @@ export function groupJoinChance({
   liveMessages = 0,
   mood = null
 } = {}) {
-  const mode = inWindow && !addressedToSomeoneElse ? "window" : "bystander";
+  // Marcou ou respondeu outra pessoa: o papo é com ela, não com a Teto. Antes ainda sorteava 10–28% e
+  // ela respondia como se fosse com ela ("Já me deu permissão!?" pra Gabbis → "A Gabbis que tem que
+  // autorizar, Kzer").
+  if (addressedToSomeoneElse) return { mode: null, chance: 0 };
+  const mode = inWindow ? "window" : "bystander";
   let chance;
   if (mode === "window") {
     // Antes 0.82: ela seguia quase tudo depois de falar com alguém e parecia que o grupo inteiro era com ela.
@@ -34,9 +38,12 @@ export function groupJoinChance({
   } else {
     // Sem conversa rolando ela não tem contexto pra se meter.
     if (liveMessages < 3) return { mode: null, chance: 0 };
-    chance = lowSignal ? 0.02 : 0.07 + Math.min(0.08, liveMessages * 0.01);
-    if (inWindow) chance += 0.08; // estava no papo e a pessoa virou pra outro: às vezes comenta junto
+    chance = lowSignal ? 0.01 : 0.06;
   }
+  // Grupo pegando fogo (várias pessoas trocando mensagem rápido entre si): quanto mais rápido, menos ela
+  // se mete. Antes era o contrário (mais mensagem = mais chance) e num papo de 3 pessoas ela entrava
+  // dezenas de vezes por hora, quase sempre fora de contexto.
+  if (liveMessages > 12) chance *= Math.max(mode === "window" ? 0.5 : 0.3, 12 / liveMessages);
   if (isQuestion) chance *= 1.3;
   if (isOwner) chance *= 1.25;
   // Cansaço: quanto mais ela falou no grupo nos últimos minutos, menos vontade de falar de novo.

@@ -105,6 +105,10 @@ export class DeferredInbox {
             segmentParts: list.map((e) => ({ userId: e.userId, speakerName: speakerLabel(e), message: String(e.message ?? "").trim() }))
           }),
       batchedCount: list.length,
+      // Grupo em que ninguém chamou ela (só ia comentar o papo dos outros): velho demais, não vale responder.
+      sideTalkOnly: list.every(
+        (e) => e.isGroup && !e.isDirectMention && !e.isReplyToBot && (e.groupAddressKind === "bystander" || e.groupAddressKind === "window")
+      ),
       sleepCatchUp: row.reason === "asleep",
       sleepCatchUpCount: list.length,
       deferredCatchUp: { reason: row.reason, activity: row.activity, heldMinutes: Math.round(heldMs / 60000) },

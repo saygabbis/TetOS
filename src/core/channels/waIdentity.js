@@ -84,6 +84,13 @@ export function identityAliasKeys(userId = "", facts = {}) {
   return [...keys].filter((k) => k && (k === uid || isIdentityIdLike(k)));
 }
 
+/** "Kzer" é o "Kzer0" sem o número do fim: nome cortado, não um nome mais curto de verdade. */
+export function isTruncatedDigitName(shorter, longer) {
+  const a = String(shorter ?? "").trim();
+  const b = String(longer ?? "").trim();
+  return Boolean(a && b.length > a.length && b.toLowerCase().startsWith(a.toLowerCase()) && /^\d+$/.test(b.slice(a.length)));
+}
+
 /** Nomes/apelidos conhecidos de um contato (push, PV, grupo, apelidos da Teto). */
 function collectNameVariants(facts = {}) {
   const raw = [
@@ -106,9 +113,11 @@ function collectNameVariants(facts = {}) {
     (n) => n !== displayName && !(facts.tetoNicknames ?? []).map(cleanDisplayName).includes(n)
   );
   const tetoNicknames = (facts.tetoNicknames ?? []).map(cleanDisplayName).filter(Boolean);
+  const pronouns = typeof facts.pronouns === "string" && facts.pronouns.trim() ? facts.pronouns.trim().slice(0, 200) : null;
   return {
     displayName,
     preferredName,
+    pronouns,
     nicknames: unique,
     userNicknames,
     tetoNicknames
@@ -356,7 +365,7 @@ export function buildIdentityIndex(runtime) {
       !prev ||
       entry.preferredName ||
       (entry.canonicalUserId && !prev.canonicalUserId) ||
-      entry.displayName.length < prev.displayName.length
+      (entry.displayName.length < prev.displayName.length && !isTruncatedDigitName(entry.displayName, prev.displayName))
     ) {
       index.set(k, { ...prev, ...entry, aliases: [...new Set([...(prev?.aliases ?? []), ...(entry.aliases ?? []), k])] });
     }
@@ -371,6 +380,7 @@ export function buildIdentityIndex(runtime) {
     const entry = {
       displayName: names.displayName,
       preferredName: names.preferredName,
+      pronouns: names.pronouns,
       nicknames: names.nicknames,
       tetoNicknames: names.tetoNicknames,
       canonicalUserId: profileKey,

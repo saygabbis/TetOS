@@ -635,6 +635,15 @@ export function registerMessageHandler({ socket, runtime, role = "full" }) {
       `${waLogPrefix} pegou o celular — ${pending.length} conversa(s) que tinham ficado pra depois`
     );
     for (const entry of pending) {
+      if (entry.sideTalkOnly && (entry.deferredCatchUp?.heldMinutes ?? 0) >= 3) {
+        logThinking(runtime, {
+          phase: "away_skip",
+          userId: entry.userId,
+          remoteJid: entry.remoteJid,
+          detail: `papo dos outros guardado há ~${entry.deferredCatchUp.heldMinutes} min — o assunto já mudou, não responde`
+        });
+        continue;
+      }
       orchestrator.scheduleIncoming({
         ...entry,
         channelId: entry.channelId ?? entry.remoteJid,
@@ -2370,6 +2379,17 @@ export function registerMessageHandler({ socket, runtime, role = "full" }) {
             if (groupTooLate) {
               finalizeDecisionTrace(runtime, decisionTrace, { pipelineMode: RESPONSE_MODES.SLEEP_HOLD, output: RESPONSE_OUTPUTS.SILENT });
               logThinking(runtime, { phase: "away_skip", userId, remoteJid, detail: `${avail.mode} (${avail.activity}) — não viu a chamada do grupo a tempo` });
+              continue;
+            }
+            // Papo dos outros (ninguém chamou ela; ela só ia comentar) não fica guardado pra depois: quando
+            // ela pegava o celular o assunto já tinha mudado e o comentário saía fora de contexto, citando
+            // mensagem velha e achando que era com ela. Só chamada de verdade (marcação, reply, nome) espera.
+            const heldWaitMs = alreadyHeld
+              ? Math.max(avail.delayMs, (runtime.deferredInbox?.dueAt?.(sessionId) ?? 0) - Date.now())
+              : avail.delayMs;
+            if (isGroup && !isDirect && !isReplyToBot && heldWaitMs > 90_000) {
+              finalizeDecisionTrace(runtime, decisionTrace, { pipelineMode: RESPONSE_MODES.SLEEP_HOLD, output: RESPONSE_OUTPUTS.SILENT });
+              logThinking(runtime, { phase: "away_skip", userId, remoteJid, detail: `${avail.mode} (${avail.activity}) — papo dos outros; quando ela visse, o assunto já tinha mudado` });
               continue;
             }
             const dueAt = Date.now() + Math.max(0, avail.delayMs);

@@ -86,6 +86,7 @@ export function buildGroupRoster(runtime, channelId, { participants = [] } = {})
         userId,
         displayName: nameInfo.displayName,
         preferredName: nameInfo.preferredName ?? null,
+        pronouns: nameInfo.pronouns ?? null,
         nicknames: nameInfo.nicknames ?? [],
         tetoNicknames: nameInfo.tetoNicknames ?? [],
         mentionAliases,
@@ -107,7 +108,7 @@ export function buildGroupRoster(runtime, channelId, { participants = [] } = {})
     } else {
       // Prefere a entrada com waPhone E waLid
       const prev = seen.get(key);
-      const score = (x) => (x.waPhone ? 1 : 0) + (x.waLid ? 1 : 0) + (x.tetoNicknames?.length ?? 0);
+      const score = (x) => (x.waPhone ? 1 : 0) + (x.waLid ? 1 : 0) + (x.pronouns ? 1 : 0) + (x.tetoNicknames?.length ?? 0);
       if (score(m) > score(prev)) seen.set(key, m);
     }
   }
@@ -121,7 +122,9 @@ export function buildGroupRoster(runtime, channelId, { participants = [] } = {})
       const lower = String(n ?? "").toLowerCase();
       return n && n !== m.displayName && !private_.has(lower) && !TETO_ENDEARMENTS.has(lower) && !isPhoneId(n);
     });
-    return `- ${m.displayName}${aliases.length ? ` (também: ${aliases.join(", ")})` : ""} — marcar: @${m.displayName}`;
+    // Pronome não é segredo: é como a pessoa quer ser tratada (ex.: gênero fluido, dois nomes).
+    const pronouns = m.pronouns ? ` — pronomes: ${m.pronouns}` : "";
+    return `- ${m.displayName}${aliases.length ? ` (também: ${aliases.join(", ")})` : ""}${pronouns} — marcar: @${m.displayName}`;
   });
 
   return { members: dedupedMembers, promptLines };
@@ -132,7 +135,7 @@ export function formatGroupRosterBlock(roster) {
   return [
     "[GRUPO — QUEM ESTÁ AQUI]",
     ...roster.promptLines,
-    "Chame cada um pelo nome (ou pelo 'também:'). Apelido carinhoso e coisas que alguém te contou no privado NÃO aparecem aqui — não use nem comente no grupo.",
+    "Chame cada um pelo nome (ou pelo 'também:') e trate com os pronomes listados (se houver). Apelido carinhoso e coisas que alguém te contou no privado NÃO aparecem aqui — não use nem comente no grupo.",
     "Nunca cite número de telefone ou id numérico; diga o nome (ex.: Gabbis, Duda).",
     "O número/LID da própria Teto (conta do bot) NÃO é um membro do grupo — não marque como se fosse Gabbis ou outra pessoa.",
     "TRADUTOR DE MENÇÕES: você pode escrever @Gabbis ou @gabbis (maiúscula/minúscula) — o sistema traduz para a menção real no WhatsApp.",

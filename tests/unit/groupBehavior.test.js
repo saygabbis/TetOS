@@ -131,14 +131,33 @@ describe("entrar no papo do grupo (decisão dinâmica)", () => {
     expect(tired).toBeLessThan(fresh / 4);
   });
 
-  it("papo dos outros: pode se meter, mas só com conversa rolando e sabendo que não era com ela", () => {
-    expect(groupJoinChance({ addressedToSomeoneElse: true, liveMessages: 1 }).mode).toBeNull();
-    const live = groupJoinChance({ addressedToSomeoneElse: true, liveMessages: 8 });
+  it("papo dos outros: pode se meter raramente, só com conversa rolando", () => {
+    expect(groupJoinChance({ liveMessages: 1 }).mode).toBeNull();
+    const live = groupJoinChance({ liveMessages: 8, mood: false });
     expect(live.mode).toBe("bystander");
     expect(live.chance).toBeGreaterThan(0);
-    expect(live.chance).toBeLessThan(0.3);
-    expect(rollGroupJoin({ addressedToSomeoneElse: true, liveMessages: 8 }, () => 0).mode).toBe("bystander");
-    expect(rollGroupJoin({ addressedToSomeoneElse: true, liveMessages: 8 }, () => 0.99).mode).toBeNull();
+    expect(live.chance).toBeLessThan(0.1);
+    expect(rollGroupJoin({ liveMessages: 8 }, () => 0).mode).toBe("bystander");
+    expect(rollGroupJoin({ liveMessages: 8 }, () => 0.99).mode).toBeNull();
+  });
+
+  it("marcou ou respondeu outra pessoa: nunca entra, nem se estava no papo com ela", () => {
+    for (const s of [{ liveMessages: 8 }, { liveMessages: 30, isOwner: true, isQuestion: true }, { inWindow: true, liveMessages: 8 }]) {
+      const r = groupJoinChance({ ...s, addressedToSomeoneElse: true });
+      expect(r.mode).toBeNull();
+      expect(r.chance).toBe(0);
+      expect(rollGroupJoin({ ...s, addressedToSomeoneElse: true }, () => 0).mode).toBeNull();
+    }
+  });
+
+  it("grupo pegando fogo: quanto mais rápido o papo dos outros, menos ela se mete", () => {
+    const calm = groupJoinChance({ liveMessages: 8, mood: false }).chance;
+    const busy = groupJoinChance({ liveMessages: 40, mood: false }).chance;
+    expect(busy).toBeLessThan(calm / 2);
+    const windowCalm = groupJoinChance({ inWindow: true, liveMessages: 8, mood: false }).chance;
+    const windowBusy = groupJoinChance({ inWindow: true, liveMessages: 40, mood: false }).chance;
+    expect(windowBusy).toBeLessThan(windowCalm);
+    expect(windowBusy).toBeGreaterThan(0.2);
   });
 
   it("o ritmo do grupo conta mensagens vivas e falas recentes dela", () => {

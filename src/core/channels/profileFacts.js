@@ -228,6 +228,49 @@ export function fixMisaddressedOwnerName(text = "", { isOwner = false, interlocu
   return out;
 }
 
+/** Nomes conhecidos com número no fim ("Kzer0") → [{ full, stem, digits }]. */
+function digitNameStems(names = []) {
+  const known = [...new Set((names ?? []).map((n) => String(n ?? "").trim()).filter(Boolean))];
+  const knownLower = new Set(known.map((n) => n.toLowerCase()));
+  const out = [];
+  for (const full of known) {
+    const m = full.match(/^(\p{L}[\p{L}'-]*\p{L})(\d+)$/u);
+    if (!m) continue;
+    const stem = m[1];
+    // "Kzer" sozinho só é corrigido se ninguém conhecido se chama exatamente "Kzer".
+    if (stem.length < 4 || knownLower.has(stem.toLowerCase())) continue;
+    out.push({ full, stem, digits: m[2] });
+  }
+  return out;
+}
+
+/**
+ * Nome com número no fim faz parte do nome: a IA às vezes escreve "Kzer" em vez de "Kzer0".
+ * Devolve o número só na palavra inteira (não mexe em "Kzer0" nem em palavras maiores).
+ */
+export function fixTruncatedDigitNames(text = "", names = []) {
+  let out = String(text ?? "");
+  if (!out) return out;
+  for (const { stem, digits } of digitNameStems(names)) {
+    const safe = stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${safe}(?![\\p{L}\\p{N}])`, "giu"), (match) => `${match}${digits}`);
+  }
+  return out;
+}
+
+export function fixTruncatedDigitNamesInReplies(replies = [], names = []) {
+  if (!Array.isArray(replies) || !digitNameStems(names).length) return replies;
+  const fix = (t) => fixTruncatedDigitNames(t, names);
+  const fixed = replies.map((r) => (typeof r === "string" ? fix(r) : r));
+  for (const k of Object.keys(replies)) {
+    if (!/^\d+$/.test(k)) fixed[k] = replies[k];
+  }
+  if (Array.isArray(replies.actions)) {
+    fixed.actions = replies.actions.map((a) => (a?.type === "message" && a.text ? { ...a, text: fix(a.text) } : a));
+  }
+  return fixed;
+}
+
 export function fixMisaddressedOwnerNameInReplies(replies = [], options = {}) {
   if (!Array.isArray(replies) || options.isOwner) return replies;
   const actions = replies.actions;

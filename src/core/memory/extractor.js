@@ -1,7 +1,8 @@
 // Nome/apelido pedido pela pessoa: no máximo 2 palavras. "me chama no pv" não é nome.
+// Número no fim faz parte do nome ("Kzer0" não é "Kzer").
 const NAME_PATTERNS = [
-  /\bmeu nome (?:é|eh)\s+([\p{L}][\p{L}'-]{1,24}(?:\s+[\p{L}][\p{L}'-]{1,24})?)/iu,
-  /\b(?:pode\s+)?me\s+cham(?:a|e|ar)\s+de\s+([\p{L}][\p{L}'-]{1,24}(?:\s+[\p{L}][\p{L}'-]{1,24})?)/iu
+  /\bmeu nome (?:é|eh)\s+([\p{L}][\p{L}\p{N}'-]{1,24}(?:\s+[\p{L}][\p{L}\p{N}'-]{1,24})?)/iu,
+  /\b(?:pode\s+)?me\s+cham(?:a|e|ar)\s+de\s+([\p{L}][\p{L}\p{N}'-]{1,24}(?:\s+[\p{L}][\p{L}\p{N}'-]{1,24})?)/iu
 ];
 
 const LIKE_PATTERNS = [

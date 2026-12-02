@@ -24,4 +24,18 @@ describe("caixa de mensagens guardadas — quem falou", () => {
     expect(caught.multiSpeaker).toBeUndefined();
     expect(caught.isOwner).toBe(true);
   });
+
+  it("grupo: marca quando a leva é só papo dos outros (ninguém chamou ela)", () => {
+    const inbox = new DeferredInbox(null);
+    inbox.append("g:1", { userId: "u1", pushName: "Kzer0", message: "É eu te enforcando", isGroup: true, isDirectMention: false, groupAddressKind: "bystander" });
+    inbox.append("g:1", { userId: "u1", pushName: "Kzer0", message: "Calma lá fufu", isGroup: true, isDirectMention: false, groupAddressKind: "window" });
+    expect(inbox.flush("g:1").sideTalkOnly).toBe(true);
+
+    inbox.append("g:2", { userId: "u1", pushName: "Kzer0", message: "Mas aí", isGroup: true, isDirectMention: false, groupAddressKind: "bystander" });
+    inbox.append("g:2", { userId: "u1", pushName: "Kzer0", message: "@teto e aí?", isGroup: true, isDirectMention: true, groupAddressKind: "mention" });
+    expect(inbox.flush("g:2").sideTalkOnly).toBe(false);
+
+    inbox.append("pv", { userId: "u2", pushName: "Ana", message: "oi", isGroup: false });
+    expect(inbox.flush("pv").sideTalkOnly).toBe(false);
+  });
 });

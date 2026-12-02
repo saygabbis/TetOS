@@ -23,6 +23,7 @@ import { parseTetosCommand } from "../whatsapp/commands/tetosCommand.js";
 import { parsePriceWatchCommand } from "../../modules/priceWatch/priceWatch.js";
 import { findChannelMedia, handleDiscordImageConfirmation, resolveDiscordAgentCommand, runDiscordCommand } from "./discordCommandRunner.js";
 import { findGif } from "../../core/media/gifSearch.js";
+import { correctionQuoteFor } from "../../modules/chat/typoCorrectionQuote.js";
 
 /**
  * Conversa no Discord: quando ela responde (modo do canal, marcação, reply, nome, .tetos), quando segura
@@ -610,6 +611,7 @@ export function createDiscordConversation({ runtime, client, state, media, inbox
     const people = mentionPeople(channel, chatKey);
     const sentTexts = [];
     let callHandled = false;
+    let lastOwnBubbleId = null;
     for (const [i, action] of actions.entries()) {
       if (i > 0) {
         // Bolha seguinte: "digitando…" com tempo proporcional ao tamanho, como gente.
@@ -622,7 +624,11 @@ export function createDiscordConversation({ runtime, client, state, media, inbox
       }
       try {
         if (action.type === "message" && action.text) {
-          const ref = action.quoteId && /^\d{15,}$/.test(String(action.quoteId)) ? String(action.quoteId) : replyTo;
+          // Correção "palavra*" responde a bolha dela que tinha o erro, não a pessoa.
+          const correction = correctionQuoteFor(action.text, { lastOwnBubbleId: lastOwnBubbleId });
+          const ref = correction
+            ? correction.quoteId
+            : action.quoteId && /^\d{15,}$/.test(String(action.quoteId)) ? String(action.quoteId) : replyTo;
           const { text, userIds } = applyOutgoingMentions(action.text, people);
           for (const [j, part] of splitForDiscord(text).entries()) {
             const sent = await channel.send({
@@ -631,6 +637,7 @@ export function createDiscordConversation({ runtime, client, state, media, inbox
               allowedMentions: { parse: [], users: userIds, repliedUser: false }
             });
             record(sent, { text: action.text, isFromBot: true });
+            if (sent?.id) lastOwnBubbleId = sent.id;
             if (j === 0) dlog.chat(last.place ?? placeLabel(channel), "Teto", text.replace(/<@(\d+)>/g, "@$1"));
           }
           sentTexts.push(action.text);
