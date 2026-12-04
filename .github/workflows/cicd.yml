@@ -83,9 +83,24 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script_stop: true
+          # Seguro: nada de `git reset --hard`. Na VPS milhares de JSON de data/ são rastreados pelo git e
+          # mudam o tempo todo; o reset apagava essas mudanças. Aqui o código só AVANÇA (fast-forward):
+          # se o commit novo mexer num arquivo que mudou na VPS, o git recusa e o deploy falha sem perder
+          # nada (aí é resolver à mão). Única exceção: o package-lock.json local, que o npm regrava e o
+          # deploy reinstala de qualquer jeito.
           script: |
             set -euo pipefail
             cd "${{ secrets.DEPLOY_PATH }}"
+            REF="${{ steps.meta.outputs.ref }}"
+            EVENT="${{ github.event_name }}"
+            BRANCH=$(git symbolic-ref --short -q HEAD || true)
+            if [ "$BRANCH" != main ]; then echo "[deploy] VPS fora do main (${BRANCH:-sem branch}): cancelado" >&2; exit 1; fi
             git fetch origin
-            git reset --hard ${{ steps.meta.outputs.ref }}
-            bash scripts/deploy-wa.sh
+            if git rev-parse -q --verify "origin/$REF^{commit}" >/dev/null; then TARGET="origin/$REF"; else TARGET="$REF"; fi
+            BEFORE=$(git rev-parse HEAD)
+            if ! git merge-base --is-ancestor HEAD "$TARGET"; then echo "[deploy] $REF não está à frente da VPS (voltar versão ou histórico diferente): faça à mão" >&2; exit 1; fi
+            if ! git diff --quiet HEAD "$TARGET" -- package-lock.json; then git checkout -- package-lock.json; fi
+            git merge --ff-only "$TARGET"
+            AFTER=$(git rev-parse HEAD)
+            if [ "$BEFORE" = "$AFTER" ] && [ "$EVENT" = push ]; then echo "[deploy] a VPS já estava em $(git log --oneline -1): nada a reiniciar"; exit 0; fi
+            DEPLOY_BEFORE="$BEFORE" bash scripts/deploy-wa.sh
