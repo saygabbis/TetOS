@@ -50,6 +50,10 @@ jobs:
 
       - name: Instalar dependências
         run: npm ci
+        env:
+          # O postinstall do youtube-dl-exec consulta a API do GitHub; sem token o limite é 60/h por
+          # IP, que as máquinas compartilhadas do Actions esgotam (o npm ci falhava de vez em quando).
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Testes de arquitetura
         run: npm run test:ci
