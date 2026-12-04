@@ -47,10 +47,21 @@ if teto_running; then
   die "a Teto não parou em ${STOP_WAIT}s; não vou subir outra por cima. Processos: $(pgrep -u "$ME" -af "$PROC_PATTERN" | tr '\n' ' ')"
 fi
 
-# 2. Dependências, só se mudaram (com a Teto parada).
+# 2. Dependências, só se mudaram (com a Teto parada). O npm ci apaga o node_modules antes de
+#    instalar: o antigo fica guardado e volta se a instalação falhar, pra Teto não ficar fora do ar.
+install_failed=0
 if [ "$need_install" = 1 ]; then
   log "package.json/package-lock.json mudaram: npm ci..."
-  npm ci --no-audit --no-fund
+  rm -rf node_modules.antes-deploy
+  [ -d node_modules ] && mv node_modules node_modules.antes-deploy
+  if npm ci --no-audit --no-fund; then
+    rm -rf node_modules.antes-deploy
+  else
+    install_failed=1
+    log "npm ci FALHOU: voltando o node_modules de antes"
+    rm -rf node_modules
+    if [ -d node_modules.antes-deploy ]; then mv node_modules.antes-deploy node_modules; fi
+  fi
 else
   log "dependências iguais: sem npm ci"
 fi
@@ -88,4 +99,7 @@ if [ -f scripts/pm2.config.cjs ] && command -v pm2 >/dev/null 2>&1 && pm2 descri
   pm2 save >/dev/null 2>&1 || true
 fi
 
+if [ "$install_failed" = 1 ]; then
+  die "o npm ci falhou; a Teto subiu com as dependências de antes (código $(git log --oneline -1)). Rode o npm ci à mão."
+fi
 log "deploy concluído: $(git log --oneline -1)"
