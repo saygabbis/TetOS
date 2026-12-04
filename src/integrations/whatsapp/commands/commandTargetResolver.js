@@ -3,16 +3,21 @@ import { probeStickerIsAnimated } from "../../../core/media/stickerAnimation.js"
 import { fileExtFromDocumentMessage } from "../media/mediaStore.js";
 import { findMediaOnDisk } from "./agentMediaResolver.js";
 import { extractContextInfo } from "../inbound/messageContext.js";
-import { existingStickerSound, persistStickerSound, soundForStickerMessage } from "../media/soundSticker.js";
+import { existingStickerSound, resolveStickerSound } from "../media/soundSticker.js";
 
-/** Figurinha com som: baixa o áudio junto (falha aqui nunca derruba o comando). */
-async function withStickerSound(media, stickerMessage, downloadContentFromMessage) {
+/**
+ * Figurinha com som: acha o áudio DESSA mensagem (`messageId` = id da mensagem que tem a
+ * figurinha), nunca o de outra com o mesmo vídeo. Falha aqui nunca derruba o comando.
+ */
+async function withStickerSound(media, { stickerMessage = null, messageId = null, downloadContentFromMessage = null, getWaMessageById = null } = {}) {
   if (!media?.path || media.type !== "sticker") return media;
-  let soundAudioPath = existingStickerSound(media.path);
-  if (!soundAudioPath && stickerMessage) soundAudioPath = soundForStickerMessage(stickerMessage);
-  if (!soundAudioPath && stickerMessage) {
-    soundAudioPath = await persistStickerSound({ stickerMessage, stickerPath: media.path, downloadContentFromMessage }).catch(() => null);
-  }
+  const soundAudioPath = await resolveStickerSound({
+    stickerPath: media.path,
+    messageId,
+    stickerMessage,
+    storedMessage: messageId && typeof getWaMessageById === "function" ? getWaMessageById(messageId)?.message ?? null : null,
+    downloadContentFromMessage
+  });
   return soundAudioPath ? { ...media, soundAudioPath } : media;
 }
 
@@ -61,9 +66,11 @@ function persistIdForIncoming(messageId, mediaType, fromDocument) {
 
 async function persistProtoMedia({
   message,
+  messageId = null,
   persistId,
   persistMedia,
   downloadContentFromMessage,
+  getWaMessageById = null,
   basePath
 }) {
   const mediaType = detectMediaType(message);
@@ -104,7 +111,10 @@ async function persistProtoMedia({
       ? await probeStickerIsAnimated(path, { isAnimatedHint })
       : Boolean(isAnimatedHint);
 
-  return withStickerSound({ type: mediaType, path, isAnimated }, unwrapped.stickerMessage, downloadContentFromMessage);
+  return withStickerSound(
+    { type: mediaType, path, isAnimated },
+    { stickerMessage: unwrapped.stickerMessage, messageId, downloadContentFromMessage, getWaMessageById }
+  );
 }
 
 async function finalizeSelfMedia(media) {
@@ -127,6 +137,8 @@ export async function resolveCommandTarget({
   historyStore,
   persistMedia,
   downloadContentFromMessage,
+  /** Cache das mensagens recebidas (id → { key, message }): tem o som que a citação não traz. */
+  getWaMessageById = null,
   basePath
 }) {
   const fromParam = await finalizeSelfMedia(media);
@@ -137,11 +149,12 @@ export async function resolveCommandTarget({
 
   if (incomingId && detectMediaType(incomingRoot) && basePath) {
     const fromDisk = findMediaOnDisk(basePath, incomingId);
-    const diskMedia = await withStickerSound(
-      await finalizeSelfMedia(fromDisk),
-      unwrapMessage(incomingRoot)?.stickerMessage,
-      downloadContentFromMessage
-    );
+    const diskMedia = await withStickerSound(await finalizeSelfMedia(fromDisk), {
+      stickerMessage: unwrapMessage(incomingRoot)?.stickerMessage,
+      messageId: incomingId,
+      downloadContentFromMessage,
+      getWaMessageById
+    });
     if (diskMedia) return { source: "self", media: diskMedia };
   }
 
@@ -158,9 +171,11 @@ export async function resolveCommandTarget({
       );
       const selfMedia = await persistProtoMedia({
         message: incomingRoot,
+        messageId: incomingId,
         persistId: persistIdForIncoming(incomingId, selfType, fromDocument),
         persistMedia,
         downloadContentFromMessage,
+        getWaMessageById,
         basePath
       });
       if (selfMedia?.path) return { source: "self", media: selfMedia };
@@ -203,10 +218,10 @@ export async function resolveCommandTarget({
       });
       return {
         source: "reply",
+        // O som é o da mensagem CITADA (stanzaId), nunca o de outra figurinha com o mesmo vídeo.
         media: await withStickerSound(
           { type: quotedType, path, isAnimated: isStickerAnim },
-          stickerMsg,
-          downloadContentFromMessage
+          { stickerMessage: stickerMsg, messageId: contextInfo?.stanzaId ?? null, downloadContentFromMessage, getWaMessageById }
         )
       };
     } catch {

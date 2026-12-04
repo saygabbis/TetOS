@@ -10,12 +10,17 @@
  * codificar, a gente acrescenta os bytes do campo 134. Recebimento: ao decodificar, se vier o
  * campo 134, a figurinha vira `stickerMessage` e o áudio fica em `stickerMessage.soundAudio`.
  * Formato descoberto por engenharia reversa (bots da comunidade): pode quebrar se o zap mudar.
+ *
+ * O som é sempre o da MENSAGEM, nunca o do vídeo: várias figurinhas usam a mesma animação (mesmo
+ * arquivo, mesmo hash) com sons diferentes. Ver `resolveStickerSound`.
  */
 import { createCipheriv, createHmac } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   generateWAMessageFromContent,
   getMediaKeys,
+  normalizeMessageContent,
   prepareWAMessageMedia,
   proto
 } from "baileys";
@@ -153,35 +158,41 @@ export function soundPathForSticker(stickerPath) {
   return stickerPath ? `${String(stickerPath).replace(/\.[a-z0-9]+$/i, "")}-soundaudio.ogg` : null;
 }
 
-// Som das figurinhas que ELA mandou, pelo hash do arquivo da figurinha. Quando alguém responde
-// .toimg numa figurinha com som que ela fez, a citação não traz o áudio: acha por aqui.
-const SOUND_BY_SHA_DIR = process.env.TETOS_SOUND_BY_SHA_DIR ?? "./data/media/sound-by-sha";
-
-function shaKey(sha) {
-  if (!sha) return null;
-  const buf = Buffer.isBuffer(sha) ? sha : typeof sha === "string" ? Buffer.from(sha, "base64") : Buffer.from(sha);
-  return buf.length ? buf.toString("hex") : null;
+// Som das figurinhas que ELA mandou, pelo id da mensagem. Quando alguém responde .toimg numa
+// figurinha com som que ela fez, a citação não traz o áudio: acha por aqui. Antes era pelo hash do
+// arquivo da figurinha, e duas figurinhas com o mesmo vídeo e sons diferentes davam o mesmo som.
+// (A pasta antiga, data/media/sound-by-sha, não é mais lida.)
+function soundByMessageDir() {
+  return process.env.TETOS_SOUND_BY_MSG_DIR ?? "./data/media/sound-by-msg";
 }
 
-export function soundPathBySha(sha) {
-  const key = shaKey(sha);
-  return key ? `${SOUND_BY_SHA_DIR}/${key}.ogg` : null;
+/** Id de mensagem do zap seguro pra virar nome de arquivo (3EB0…, AC…), ou null. */
+function fileSafeMessageId(messageId) {
+  const id = String(messageId ?? "").trim();
+  return /^[A-Za-z0-9_-]{4,128}$/.test(id) ? id : null;
 }
 
-function rememberSoundBySha(sha, audio) {
+export function soundPathForMessageId(messageId) {
+  const id = fileSafeMessageId(messageId);
+  return id ? join(soundByMessageDir(), `${id}.ogg`) : null;
+}
+
+/** Guarda o som de uma figurinha que ela mandou, pelo id da mensagem. Nunca lança. */
+export function rememberSoundForMessage(messageId, audio) {
   try {
-    const path = soundPathBySha(sha);
-    if (!path || !Buffer.isBuffer(audio)) return;
-    mkdirSync(SOUND_BY_SHA_DIR, { recursive: true });
+    const path = soundPathForMessageId(messageId);
+    if (!path || !Buffer.isBuffer(audio) || !audio.length) return null;
+    mkdirSync(soundByMessageDir(), { recursive: true });
     writeFileSync(path, audio);
+    return path;
   } catch {
-    /* bônus: nunca quebra o envio */
+    return null; // bônus: nunca quebra o envio
   }
 }
 
-/** Som de uma figurinha que ela mesma mandou (pelo hash), ou null. */
-export function soundForStickerMessage(stickerMessage) {
-  const path = soundPathBySha(stickerMessage?.fileSha256);
+/** Som da figurinha que ela mandou nessa mensagem (pelo id), ou null. */
+export function soundForMessageId(messageId) {
+  const path = soundPathForMessageId(messageId);
   return path && existsSync(path) ? path : null;
 }
 
@@ -189,6 +200,16 @@ export function soundForStickerMessage(stickerMessage) {
 export function existingStickerSound(stickerPath) {
   const p = soundPathForSticker(stickerPath);
   return p && existsSync(p) ? p : null;
+}
+
+/** `stickerMessage` de uma mensagem do zap (tira ephemeral/viewOnce…), ou null. */
+export function stickerMessageOf(message) {
+  if (!message) return null;
+  try {
+    return normalizeMessageContent(message)?.stickerMessage ?? message.stickerMessage ?? null;
+  } catch {
+    return message.stickerMessage ?? null;
+  }
 }
 
 /**
@@ -207,6 +228,30 @@ export async function persistStickerSound({ stickerMessage, stickerPath, downloa
   if (!buf.length) return null;
   writeFileSync(path, buf);
   return path;
+}
+
+/**
+ * Som de UMA figurinha: sempre o da própria mensagem, nunca o de outra só porque o vídeo é igual
+ * (mesma animação com sons diferentes tem o mesmo arquivo e o mesmo hash). Ordem:
+ *   1. o som já salvo ao lado desse arquivo (cada mensagem guarda a figurinha num arquivo próprio);
+ *   2. o som que ela mesma mandou nessa mensagem, pelo id (a citação não traz o áudio);
+ *   3. o áudio que veio junto da figurinha: o da citação ou, se ela veio sem, o da mensagem
+ *      original (`storedMessage`, do cache do zap). Baixa e guarda ao lado do arquivo.
+ * Retorna o caminho do .ogg ou null (sem som). Nunca lança.
+ */
+export async function resolveStickerSound({
+  stickerPath,
+  messageId = null,
+  stickerMessage = null,
+  storedMessage = null,
+  downloadContentFromMessage = null
+} = {}) {
+  if (!stickerPath) return null;
+  const own = existingStickerSound(stickerPath) ?? soundForMessageId(messageId);
+  if (own) return own;
+  const withAudio = [stickerMessage, stickerMessageOf(storedMessage)].find((m) => soundAudioOf(m));
+  if (!withAudio) return null;
+  return persistStickerSound({ stickerMessage: withAudio, stickerPath, downloadContentFromMessage }).catch(() => null);
 }
 
 // ---------- envio ----------
@@ -264,7 +309,7 @@ export async function sendSoundSticker(socket, jid, payload, { onSent } = {}) {
   full.message[SOUND_BYTES] = lengthField(1, lengthField(FIELD_STICKER, stickerBytes));
 
   await socket.relayMessage(jid, full.message, { messageId: full.key.id });
-  rememberSoundBySha(stickerMsg.fileSha256, audio);
+  rememberSoundForMessage(full.key.id, audio);
   if (typeof onSent === "function") onSent(full);
   return full;
 }

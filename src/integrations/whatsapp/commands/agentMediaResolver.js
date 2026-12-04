@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { normalizeMessageContent } from "baileys";
 import { probeStickerIsAnimated } from "../../../core/media/stickerAnimation.js";
 import { fileExtFromDocumentMessage, persistMedia } from "../media/mediaStore.js";
-import { existingStickerSound } from "../media/soundSticker.js";
+import { existingStickerSound, resolveStickerSound, soundForMessageId } from "../media/soundSticker.js";
 import { extractContextInfo } from "../inbound/messageContext.js";
 
 function normAgentMessageId(id) {
@@ -47,7 +47,8 @@ async function persistMediaFromProto({
   messageProto,
   messageId,
   basePath,
-  downloadContentFromMessage
+  downloadContentFromMessage,
+  getWaMessageById = null
 }) {
   const mediaType = detectMediaType(messageProto);
   if (!mediaType || !messageId) return null;
@@ -95,11 +96,27 @@ async function persistMediaFromProto({
       stickerMsg?.isAnimated === "true"
   });
 
-  return {
-    type: mediaType === "gif" ? "gif" : mediaType,
-    path,
-    isAnimated
-  };
+  return withMessageSound(
+    { type: mediaType === "gif" ? "gif" : mediaType, path, isAnimated },
+    messageId,
+    { stickerMessage: stickerMsg, getWaMessageById, downloadContentFromMessage }
+  );
+}
+
+/**
+ * Figurinha com som: põe o áudio DESSA mensagem (`messageId`), nunca o de outra figurinha com o
+ * mesmo vídeo. Sem som (ou se não der pra baixar), devolve a mídia como veio.
+ */
+async function withMessageSound(media, messageId, { stickerMessage = null, getWaMessageById = null, downloadContentFromMessage = null } = {}) {
+  if (!media?.path || media.type !== "sticker" || media.soundAudioPath) return media;
+  const soundAudioPath = await resolveStickerSound({
+    stickerPath: media.path,
+    messageId,
+    stickerMessage,
+    storedMessage: messageId && typeof getWaMessageById === "function" ? getWaMessageById(messageId)?.message ?? null : null,
+    downloadContentFromMessage
+  });
+  return soundAudioPath ? { ...media, soundAudioPath } : media;
 }
 
 function suffixToMediaType(suffix) {
@@ -138,7 +155,8 @@ export function findMediaOnDisk(basePath, messageId) {
     if (!type) continue;
     const path = join(basePath, file);
     if (!existsSync(path)) continue;
-    const soundAudioPath = type === "sticker" ? existingStickerSound(path) : null;
+    // Som DESSA mensagem: o salvo ao lado do arquivo ou o que ela mandou com esse id.
+    const soundAudioPath = type === "sticker" ? existingStickerSound(path) ?? soundForMessageId(mid) : null;
     return { type, path, isAnimated: type === "sticker" ? undefined : false, ...(soundAudioPath ? { soundAudioPath } : {}) };
   }
   return null;
@@ -239,26 +257,28 @@ export async function resolveMediaByMessageId({
 } = {}) {
   const mid = normAgentMessageId(messageId);
   if (!mid) return null;
+  // Figurinha com som: o áudio é sempre o dessa mensagem (mid), nunca o de outra com o mesmo vídeo.
+  const soundDeps = { getWaMessageById, downloadContentFromMessage };
 
   const fromHistory = mediaHistoryStore?.findByMessageId?.(chatId, mid);
   const historyMedia = normalizeResolvedMedia(fromHistory?.media, basePath);
   if (historyMedia) {
-    return { source: "history", media: await finalizeStickerMedia(historyMedia) };
+    return { source: "history", media: await withMessageSound(await finalizeStickerMedia(historyMedia), mid, soundDeps) };
   }
 
   const fromDisk = findMediaOnDisk(basePath, mid);
   if (fromDisk?.path) {
-    return { source: "disk", media: await finalizeStickerMedia(fromDisk) };
+    return { source: "disk", media: await withMessageSound(await finalizeStickerMedia(fromDisk), mid, soundDeps) };
   }
 
   const fromVisual = mediaFromVisualAnalyses(visualAnalyses, mid, basePath);
   if (fromVisual?.path) {
-    return { source: "visual", media: await finalizeStickerMedia(fromVisual) };
+    return { source: "visual", media: await withMessageSound(await finalizeStickerMedia(fromVisual), mid, soundDeps) };
   }
 
   const waDeps =
     downloadContentFromMessage && basePath
-      ? { basePath, downloadContentFromMessage }
+      ? { basePath, downloadContentFromMessage, getWaMessageById }
       : null;
 
   if (waDeps && typeof getWaMessageById === "function") {

@@ -148,6 +148,8 @@ export class MediaCommandService {
     mediaProcessor,
     safeSendMessage,
     chatMessageIndex = null,
+    /** Mensagens recebidas pelo id: a figurinha com som original, quando a citação vem sem áudio. */
+    getWaMessageById = null,
     logPrefix = "[whatsapp]"
   } = {}) {
     this.runtime = runtime;
@@ -155,6 +157,7 @@ export class MediaCommandService {
     this.commandQueue = commandQueue;
     this.mediaHistoryStore = mediaHistoryStore;
     this.mediaProcessor = mediaProcessor;
+    this.getWaMessageById = typeof getWaMessageById === "function" ? getWaMessageById : null;
     // Job cancelado (".cancelar") não manda mais nada: nem o resultado, nem o "falhou".
     this._rawSend = (jid, payload) => (isJobCancelled() ? Promise.resolve(null) : safeSendMessage(jid, payload));
     this._activeLooseJobs = new Map();
@@ -267,6 +270,7 @@ export class MediaCommandService {
         historyStore: this.mediaHistoryStore,
         persistMedia,
         downloadContentFromMessage,
+        getWaMessageById: this.getWaMessageById,
         basePath: this.runtime.defaults.whatsappMediaPath
       });
 

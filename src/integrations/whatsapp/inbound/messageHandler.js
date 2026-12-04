@@ -557,6 +557,7 @@ export function registerMessageHandler({ socket, runtime, role = "full" }) {
     mediaProcessor,
     safeSendMessage,
     chatMessageIndex,
+    getWaMessageById: (id) => waMessageById.get(id) ?? null,
     logPrefix: waLogPrefix
   });
   const wantsOrchestrator = !(role === "media" && !botChatRole);
