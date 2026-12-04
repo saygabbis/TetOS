@@ -20,6 +20,9 @@ const STABLE_MS = 10 * 60 * 1000;
 const FAST_CRASH_MS = 120 * 1000;
 const EVOLUTION_DIR = resolve(process.env.TETOS_EVOLUTION_PATH ?? "./data/evolution");
 const OVERLAY_REGISTER = resolve("src/core/evolution/overlayRegister.js");
+// Área de objetos novos do Node com 8 MB (o padrão chega a 16): ~17 MB a menos de RAM no runner.
+// Menor que 8 piora (testado na VPS em 2026-12-04). TETOS_RUNNER_NODE_FLAGS="" desliga.
+const NODE_MEM_FLAGS = (process.env.TETOS_RUNNER_NODE_FLAGS ?? "--max-semi-space-size=8").split(/\s+/).filter(Boolean);
 mkdirSync(LOG_DIR, { recursive: true });
 
 const logFile = () => join(LOG_DIR, `runner-${new Date().toISOString().slice(0, 10)}.log`);
@@ -75,7 +78,7 @@ function start() {
   note(`iniciando ${script}${safe ? " (MODO SEGURO: sem o código próprio da Teto)" : ""}`);
   const execArgv = existsSync(OVERLAY_REGISTER) ? ["--import", pathToFileURL(OVERLAY_REGISTER).href] : [];
   const env = { ...process.env, TETOS_SUPERVISED: "1", TETOS_EVOLUTION_SAFE: safe ? "1" : "" };
-  child = spawn(process.execPath, [...execArgv, script], { stdio: ["ignore", "pipe", "pipe"], env });
+  child = spawn(process.execPath, [...NODE_MEM_FLAGS, ...execArgv, script], { stdio: ["ignore", "pipe", "pipe"], env });
   child.stdout.on("data", write);
   child.stderr.on("data", write);
   child.on("exit", (code, signal) => {

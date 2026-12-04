@@ -1,4 +1,4 @@
-import { ActivityType, Client, Events, GatewayIntentBits, MessageFlags, Partials } from "discord.js";
+import { ActivityType, Client, Events, GatewayIntentBits, MessageFlags, Options, Partials } from "discord.js";
 import { DeferredInbox } from "../whatsapp/conversation/deferredInbox.js";
 import { ChatMessageIndex } from "../whatsapp/inbound/chatMessageIndex.js";
 import { deliverDueReminders } from "../../modules/reminders/reminderDelivery.js";
@@ -34,7 +34,12 @@ export async function startDiscordBot(runtime, { log = console } = {}) {
       GatewayIntentBits.DirectMessages
     ],
     partials: [Partials.Channel, Partials.Message],
-    allowedMentions: { parse: [], repliedUser: false }
+    allowedMentions: { parse: [], repliedUser: false },
+    // Memória: o padrão guarda 200 mensagens por canal pra sempre. Aqui ficam só as 50 mais novas e,
+    // de hora em hora, saem as com mais de 30 min. Quem precisa de uma mais antiga já usa
+    // messages.fetch / fetchReference, que busca na API (o contexto da conversa fica no chatMessageIndex).
+    makeCache: Options.cacheWithLimits({ ...Options.DefaultMakeCacheSettings, MessageManager: 50 }),
+    sweepers: { ...Options.DefaultSweeperSettings, messages: { interval: 3600, lifetime: 1800 } }
   });
 
   const state = new DiscordStateStore(defaults.discordStatePath);
