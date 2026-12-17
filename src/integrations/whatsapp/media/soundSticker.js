@@ -158,10 +158,11 @@ export function soundPathForSticker(stickerPath) {
   return stickerPath ? `${String(stickerPath).replace(/\.[a-z0-9]+$/i, "")}-soundaudio.ogg` : null;
 }
 
-// Som das figurinhas que ELA mandou, pelo id da mensagem. Quando alguém responde .toimg numa
-// figurinha com som que ela fez, a citação não traz o áudio: acha por aqui. Antes era pelo hash do
-// arquivo da figurinha, e duas figurinhas com o mesmo vídeo e sons diferentes davam o mesmo som.
-// (A pasta antiga, data/media/sound-by-sha, não é mais lida.)
+// Som das figurinhas pelo id da mensagem: as que ELA mandou e as que ela RECEBEU (de qualquer
+// pessoa, em qualquer chat). Quando alguém responde .toimg numa figurinha com som, a citação não
+// traz o áudio: acha por aqui. Antes era pelo hash do arquivo da figurinha, e duas figurinhas com o
+// mesmo vídeo e sons diferentes davam o mesmo som. (A pasta antiga, data/media/sound-by-sha, não é
+// mais lida.) A pasta fica dentro de data/media, então a limpeza da mídia também cuida dela.
 function soundByMessageDir() {
   return process.env.TETOS_SOUND_BY_MSG_DIR ?? "./data/media/sound-by-msg";
 }
@@ -190,10 +191,56 @@ export function rememberSoundForMessage(messageId, audio) {
   }
 }
 
-/** Som da figurinha que ela mandou nessa mensagem (pelo id), ou null. */
+/** Som da figurinha dessa mensagem (pelo id), ou null. */
 export function soundForMessageId(messageId) {
   const path = soundPathForMessageId(messageId);
   return path && existsSync(path) ? path : null;
+}
+
+// Downloads em andamento (caminho → promessa): quem responde .toimg logo depois que a figurinha
+// chega não pode perder a corrida pro download do som.
+const pendingSoundDownloads = new Map();
+const PENDING_SOUND_WAIT_MS = 20_000;
+
+/**
+ * Guarda o som de uma figurinha RECEBIDA, pelo id da mensagem, assim que ela chega. Tem que ser na
+ * chegada: a citação de quem responde não traz o áudio, e a mensagem original só ia pro cache em
+ * memória depois da visão (segundos depois), sumia ao reiniciar e, no grupo sem menção, nem ia.
+ * Retorna o caminho do .ogg ou null (sem som / falhou). Nunca lança.
+ */
+export function saveReceivedStickerSound({ messageId, stickerMessage, downloadContentFromMessage } = {}) {
+  const audio = soundAudioOf(stickerMessage);
+  const path = soundPathForMessageId(messageId);
+  if (!audio || !path || typeof downloadContentFromMessage !== "function") return Promise.resolve(null);
+  if (existsSync(path)) return Promise.resolve(path);
+  const running = pendingSoundDownloads.get(path);
+  if (running) return running;
+  const job = (async () => {
+    const stream = await downloadContentFromMessage(audio, "audio");
+    const chunks = [];
+    for await (const c of stream) chunks.push(c);
+    return rememberSoundForMessage(messageId, Buffer.concat(chunks));
+  })()
+    .catch(() => null)
+    .finally(() => pendingSoundDownloads.delete(path));
+  pendingSoundDownloads.set(path, job);
+  return job;
+}
+
+/** Espera o som dessa mensagem se ele ainda está baixando (figurinha acabou de chegar), ou null. */
+async function waitPendingSound(messageId) {
+  const path = soundPathForMessageId(messageId);
+  const running = path ? pendingSoundDownloads.get(path) : null;
+  if (!running) return null;
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), PENDING_SOUND_WAIT_MS);
+  });
+  try {
+    return await Promise.race([running, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Som já baixado dessa figurinha (ou null). */
@@ -234,7 +281,8 @@ export async function persistStickerSound({ stickerMessage, stickerPath, downloa
  * Som de UMA figurinha: sempre o da própria mensagem, nunca o de outra só porque o vídeo é igual
  * (mesma animação com sons diferentes tem o mesmo arquivo e o mesmo hash). Ordem:
  *   1. o som já salvo ao lado desse arquivo (cada mensagem guarda a figurinha num arquivo próprio);
- *   2. o som que ela mesma mandou nessa mensagem, pelo id (a citação não traz o áudio);
+ *   2. o som guardado com o id dessa mensagem: o que ela mandou ou o que chegou com a figurinha
+ *      (`saveReceivedStickerSound`; se ainda está baixando, espera). A citação não traz o áudio;
  *   3. o áudio que veio junto da figurinha: o da citação ou, se ela veio sem, o da mensagem
  *      original (`storedMessage`, do cache do zap). Baixa e guarda ao lado do arquivo.
  * Retorna o caminho do .ogg ou null (sem som). Nunca lança.
@@ -247,7 +295,7 @@ export async function resolveStickerSound({
   downloadContentFromMessage = null
 } = {}) {
   if (!stickerPath) return null;
-  const own = existingStickerSound(stickerPath) ?? soundForMessageId(messageId);
+  const own = existingStickerSound(stickerPath) ?? soundForMessageId(messageId) ?? (await waitPendingSound(messageId));
   if (own) return own;
   const withAudio = [stickerMessage, stickerMessageOf(storedMessage)].find((m) => soundAudioOf(m));
   if (!withAudio) return null;

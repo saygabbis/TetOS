@@ -2,6 +2,7 @@ import { createPresenceManager } from "../conversation/presenceManager.js";
 import { touchInboundActivity } from "../connection/inboundLiveness.js";
 import { jidNormalizedUser, downloadContentFromMessage, normalizeMessageContent } from "baileys";
 import { persistMedia, fileExtFromDocumentMessage } from "../media/mediaStore.js";
+import { saveReceivedStickerSound, soundAudioOf } from "../media/soundSticker.js";
 import { RESPONSE_MODES, RESPONSE_OUTPUTS } from "../../../core/pipeline/responseModes.js";
 import { addDecisionStep, createDecisionTrace, finalizeDecisionTrace } from "../../../infra/observability/decisionTrace.js";
 import { ChatService } from "../../../modules/chat/chatService.js";
@@ -925,6 +926,20 @@ export function registerMessageHandler({ socket, runtime, role = "full" }) {
           isViewOnceMessage(rawIncomingMessage, incoming.key) || isViewOnceStub(incoming);
         if (!text && !hasMediaPayload && !isViewOnceInbound) continue;
         console.log(`${waLogPrefix} ${isFromMe ? "outgoing" : "incoming"} ${remoteJid}: ${text || `[${mediaKind}]`}`);
+
+        // Figurinha com som: guarda o som JÁ, pelo id da mensagem, antes de filtro de grupo, comando
+        // ou visão. Quem responde .toimg cita a figurinha sem o áudio; sem isso o vídeo saía mudo.
+        const soundStickerMsg = [unwrappedMessage?.stickerMessage, rawIncomingMessage?.stickerMessage].find((m) => soundAudioOf(m));
+        if (soundStickerMsg && incoming.key?.id) {
+          const soundMessageId = incoming.key.id;
+          void saveReceivedStickerSound({
+            messageId: soundMessageId,
+            stickerMessage: soundStickerMsg,
+            downloadContentFromMessage
+          }).then((saved) => {
+            console.log(`[figurinha-som] som da mensagem ${soundMessageId} ${saved ? "guardado" : "NÃO guardado (download falhou)"}`);
+          });
+        }
 
         const baseUserId = extractPhone(remoteJid);
         const participantPhone = isGroup ? extractParticipantPhone(incoming) : "";
